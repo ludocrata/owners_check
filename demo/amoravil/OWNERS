@@ -1,0 +1,3 @@
+# Exclusive ownership for @amoravil (used for dogfooding and demo PRs)
+set noparent
+@amoravil

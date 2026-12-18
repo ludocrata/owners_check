@@ -1,0 +1,36 @@
+name: 'OWNERS Validate All'
+description: 'Validate all OWNERS files in a repository for syntax, circular dependencies, and GitHub repository access.'
+author: 'ludocrata'
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  token:
+    description: 'GitHub token for verifying user and bot access.'
+    required: false
+    default: ${{ github.token }}
+  org-token:
+    description: 'Optional GitHub App token or fine-grained PAT with Organization Members (read) and Repository Administration (read) permissions for auditing @org/team entries.'
+    required: false
+    default: ''
+  check-access:
+    description: 'Verify via GitHub API that every listed user, team, and bot still has repository access.'
+    required: false
+    default: 'true'
+  owners-filename:
+    description: 'Filename to treat as an owners file.'
+    required: false
+    default: 'OWNERS'
+
+outputs:
+  valid:
+    description: '"true" if all OWNERS files passed validation, otherwise "false".'
+  files-checked:
+    description: 'Number of OWNERS files discovered and checked.'
+  issues-count:
+    description: 'Total number of validation or access issues detected.'
+
+runs:
+  using: 'node24'
+  main: '../dist/validate-all.cjs'

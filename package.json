@@ -1,0 +1,38 @@
+{
+  "name": "@ludocrata/owners-check",
+  "version": "0.1.0",
+  "description": "Hierarchical OWNERS replacement for GitHub CODEOWNERS with GitHub Actions and pre-commit support",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ludocrata/owners_check.git"
+  },
+  "bin": {
+    "owners-check": "dist/pre-commit.cjs"
+  },
+  "files": [
+    "dist/pre-commit.cjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "bundle": "node scripts/build.mjs",
+    "test": "node --test 'test/**/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check": "npm run typecheck && npm run lint && npm test && npm run bundle"
+  },
+  "devDependencies": {
+    "@actions/core": "^3.0.1",
+    "@biomejs/biome": "^2.6.11",
+    "@octokit/rest": "^22.0.1",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.0"
+  }
+}
