@@ -1,0 +1,62 @@
+name: 'OWNERS Check'
+description: 'Hierarchical OWNERS approval enforcement and validation replacing CODEOWNERS with minimal permissions.'
+author: 'ludocrata'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  token:
+    description: 'GitHub token for reading PR files/reviews, posting comments, and checking collaborator access.'
+    required: true
+    default: ${{ github.token }}
+  org-token:
+    description: 'Optional GitHub App token or fine-grained PAT with Organization Members (read) and Repository Administration (read) permissions, required when OWNERS files reference @org/team entries.'
+    required: false
+    default: ''
+  mode:
+    description: 'Verification mode: "simple", "per-directory", or "validate-only".'
+    required: false
+    default: 'simple'
+  min-approvals:
+    description: 'Minimum number of distinct owner approvals required per file/scope.'
+    required: false
+    default: '1'
+  author-counts-as-owner:
+    description: 'Whether a PR author listed as an owner counts toward approval for files they own.'
+    required: false
+    default: 'false'
+  require-owners-for-all-files:
+    description: 'Fail if a modified file has no governing OWNERS file.'
+    required: false
+    default: 'false'
+  validate-owners-on-change:
+    description: 'Validate syntax, circular includes, and repository access when a PR creates or modifies OWNERS files.'
+    required: false
+    default: 'true'
+  comment-on-failure:
+    description: 'Post or update a PR comment explaining missing approvals or OWNERS errors.'
+    required: false
+    default: 'true'
+  merge-group-behavior:
+    description: 'Behavior on merge_group events: "noop" (succeed immediately) or "enforce".'
+    required: false
+    default: 'noop'
+  owners-filename:
+    description: 'Filename to treat as an owners file.'
+    required: false
+    default: 'OWNERS'
+  owners-ref:
+    description: 'Git ref to load authoritative OWNERS files from for approval enforcement (defaults to the repository default branch).'
+    required: false
+    default: ''
+
+outputs:
+  approved:
+    description: '"true" if all ownership and validation requirements pass, otherwise "false".'
+  missing-approvals:
+    description: 'JSON array describing files missing owner approvals.'
+
+runs:
+  using: 'node24'
+  main: 'dist/pr-check.cjs'

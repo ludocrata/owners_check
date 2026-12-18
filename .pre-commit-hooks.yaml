@@ -1,0 +1,7 @@
+- id: owners-check
+  name: Validate OWNERS files
+  description: Validates modified OWNERS files for syntax, include targets, circular dependencies, and optional GitHub access.
+  entry: owners-check
+  language: node
+  files: (^|/)OWNERS$
+  pass_filenames: true
