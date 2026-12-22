@@ -1,3 +1,4 @@
+import path from 'node:path';
 import * as core from '@actions/core';
 import { DiskOwnersStore } from '../core/resolver.ts';
 import type { MergeGroupBehavior, VerificationMode } from '../core/types.ts';
@@ -66,8 +67,15 @@ async function main(): Promise<void> {
     };
 
     const context = loadActionContext();
-    const repoRoot = process.env.GITHUB_WORKSPACE || process.cwd();
-    const prHeadStore = new DiskOwnersStore(repoRoot, config.ownersFilename);
+    const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+    const ownersPath = path.resolve(workspace, core.getInput('owners-path') || '.');
+    const prOwnersPathInput = core.getInput('pr-owners-path').trim();
+
+    const defaultBranchStore = new DiskOwnersStore(ownersPath, config.ownersFilename);
+    const prHeadStore = prOwnersPathInput
+      ? new DiskOwnersStore(path.resolve(workspace, prOwnersPathInput), config.ownersFilename)
+      : undefined;
+
     const client = new OctokitGitHubClient({
       owner: context.owner,
       repo: context.repo,
@@ -77,16 +85,8 @@ async function main(): Promise<void> {
     });
 
     const logger = createCoreLogger();
-    const ownersRef =
-      core.getInput('owners-ref').trim() ||
-      context.payload.repository?.default_branch ||
-      (await client.getDefaultBranch());
-    const defaultBranchStore = await client.loadOwnersStoreFromRef(
-      ownersRef,
-      config.ownersFilename,
-    );
     logger.info(
-      `Loaded ${defaultBranchStore.listOwnersFiles().length} ${config.ownersFilename} file(s) from "${ownersRef}" for ownership enforcement.`,
+      `Loaded ${defaultBranchStore.listOwnersFiles().length} ${config.ownersFilename} file(s) from "${ownersPath}".`,
     );
 
     await runPrCheck(context, defaultBranchStore, prHeadStore, client, config, logger);

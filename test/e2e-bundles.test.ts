@@ -166,15 +166,16 @@ describe('action.yml manifest contracts', () => {
 });
 
 describe('end-to-end bundled dist/*.cjs execution', () => {
-  it('runs dist/pr-check.cjs against mock server: enforces default branch OWNERS, posts comment, and passes after approval', async () => {
+  it('runs dist/pr-check.cjs against mock server: enforces local default-branch checkout OWNERS without tree API calls', async () => {
     activeServer = await startMockGitHubServer({
-      defaultBranch: 'main',
-      treeFiles: {
-        OWNERS: '@leoconco\n',
-        'demo/amoravil/OWNERS': 'set noparent\n@amoravil\n',
-      },
       prFiles: { 3: ['demo/amoravil/README.md', 'demo/amoravil/OWNERS'] },
       prReviews: { 3: [] },
+      contentsByRef: {
+        // PR head tries to add @attacker to demo/amoravil/OWNERS
+        prhead3: {
+          'demo/amoravil/OWNERS': 'set noparent\n@amoravil\n@attacker\n',
+        },
+      },
       userPermissions: {
         amoravil: { status: 200, permission: 'write' },
         attacker: { status: 200, permission: 'write' },
@@ -182,17 +183,16 @@ describe('end-to-end bundled dist/*.cjs execution', () => {
     });
 
     const workDir = makeTempDir('owners-e2e-pr-');
+    // Sparse checkout of authoritative default-branch OWNERS files on disk
+    fs.writeFileSync(path.join(workDir, 'OWNERS'), '@leoconco\n');
     fs.mkdirSync(path.join(workDir, 'demo', 'amoravil'), { recursive: true });
-    // PR head tries to add @attacker to OWNERS
-    fs.writeFileSync(
-      path.join(workDir, 'demo', 'amoravil', 'OWNERS'),
-      'set noparent\n@amoravil\n@attacker\n',
-    );
+    fs.writeFileSync(path.join(workDir, 'demo', 'amoravil', 'OWNERS'), 'set noparent\n@amoravil\n');
+
     const eventPath = path.join(workDir, 'event.json');
     fs.writeFileSync(
       eventPath,
       JSON.stringify({
-        pull_request: { number: 3, user: { login: 'attacker' } },
+        pull_request: { number: 3, user: { login: 'attacker' }, head: { sha: 'prhead3' } },
         repository: { default_branch: 'main' },
       }),
     );
@@ -219,6 +219,7 @@ describe('end-to-end bundled dist/*.cjs execution', () => {
       'INPUT_COMMENT-ON-FAILURE': 'true',
       'INPUT_MERGE-GROUP-BEHAVIOR': 'noop',
       'INPUT_OWNERS-FILENAME': 'OWNERS',
+      'INPUT_OWNERS-PATH': '.',
     };
 
     const failRun = await runProcess(
@@ -232,6 +233,13 @@ describe('end-to-end bundled dist/*.cjs execution', () => {
     assert.equal(failOutputs.approved, 'false');
     assert.equal(activeServer.state.comments[3]?.length, 1);
     assert.match(activeServer.state.comments[3]?.[0]?.body ?? '', new RegExp(COMMENT_MARKER));
+    // Verify ZERO git/trees or git/blobs API calls were made
+    assert.equal(
+      activeServer.requests.some(
+        (r) => r.path.includes('/git/trees/') || r.path.includes('/git/blobs/'),
+      ),
+      false,
+    );
 
     // Once @amoravil approves, re-running passes and updates the existing sticky comment
     activeServer.state.prReviews[3] = [{ user: { login: 'amoravil' }, state: 'APPROVED' }];

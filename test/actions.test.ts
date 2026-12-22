@@ -75,9 +75,11 @@ function createMockLogger(): ActionLogger & {
 
 function createMockClient(overrides: {
   hasOrgToken?: boolean;
+  filesByRef?: Record<string, Record<string, string>>;
   prFiles?: Record<number, string[]>;
   prApprovers?: Record<number, string[]>;
   prAuthors?: Record<number, string>;
+  prHeadShas?: Record<number, string>;
   commitPrs?: Record<string, number[]>;
   userAccess?: Record<string, AccessCheckResult>;
   botAccess?: Record<string, AccessCheckResult>;
@@ -93,11 +95,8 @@ function createMockClient(overrides: {
   return {
     hasOrgToken,
     comments,
-    async getDefaultBranch() {
-      return 'main';
-    },
-    async loadOwnersStoreFromRef(_ref, ownersFilename) {
-      return new MemoryOwnersStore({}, ownersFilename);
+    async getFileContentAtRef(filePath, ref) {
+      return overrides.filesByRef?.[ref]?.[filePath] ?? null;
     },
     async listPullRequestFiles(prNumber) {
       return overrides.prFiles?.[prNumber] ?? [];
@@ -105,8 +104,13 @@ function createMockClient(overrides: {
     async listPullRequestApprovers(prNumber) {
       return new Set((overrides.prApprovers?.[prNumber] ?? []).map((u) => u.toLowerCase()));
     },
-    async getPullRequestAuthor(prNumber) {
-      return overrides.prAuthors?.[prNumber];
+    async getPullRequestInfo(prNumber) {
+      const author = overrides.prAuthors?.[prNumber];
+      const headSha = overrides.prHeadShas?.[prNumber];
+      return {
+        ...(author ? { author } : {}),
+        ...(headSha ? { headSha } : {}),
+      };
     },
     async listPrNumbersForCommit(sha) {
       return overrides.commitPrs?.[sha] ?? [];
@@ -454,6 +458,39 @@ describe('PR check action runner', () => {
 
     assert.equal(result.passed, false);
     assert.equal(result.outcomes[0]?.evaluation.unapprovedFiles[0]?.filePath, 'sub/OWNERS');
+  });
+  it('overlays PR-head OWNERS changes via getFileContentAtRef when no explicit prHeadStore is passed', async () => {
+    const defaultStore = new MemoryOwnersStore({ OWNERS: '@alice\n' });
+    const client = createMockClient({
+      prFiles: { 77: ['new-svc/OWNERS'] },
+      prApprovers: { 77: ['alice'] },
+      filesByRef: {
+        head77: { 'new-svc/OWNERS': 'include /\n@ghost\n' },
+      },
+      userAccess: { ghost: { ok: false, reason: 'User "@ghost" lacks write access.' } },
+    });
+    const logger = createMockLogger();
+
+    const result = await runPrCheck(
+      {
+        owner: 'ludocrata',
+        repo: 'owners_check',
+        eventName: 'pull_request',
+        ref: 'refs/pull/77/merge',
+        sha: 'merge77',
+        apiUrl: 'https://api.github.com',
+        payload: { pull_request: { number: 77, user: { login: 'dev' }, head: { sha: 'head77' } } },
+      },
+      defaultStore,
+      undefined,
+      client,
+      DEFAULT_CONFIG,
+      logger,
+    );
+
+    assert.equal(result.passed, false);
+    assert.equal(logger.errors[0]?.file, 'new-svc/OWNERS');
+    assert.equal(logger.errors[0]?.startLine, 2);
   });
 });
 

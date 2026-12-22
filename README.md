@@ -5,7 +5,7 @@ A lightweight, hierarchical replacement for GitHub's `CODEOWNERS` — **built es
 Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside each service, package, or directory they govern. Unlike native `CODEOWNERS`—which automatically requests reviews and floods entire teams with notifications on every PR—`owners_check` stays silent while PRs are in progress and only verifies that an eligible owner has approved.
 
 > **Runtime:** Node.js 24 (`using: 'node24'`) · **SDKs:** `@actions/core` + `@octokit/rest` · **Zero runtime npm dependencies.**
-> **Recommended setup:** Run on `ubuntu-slim` (cheaper 1-vCPU container runner) with **sparse checkout** of `**/OWNERS` so large monorepos skip downloading source blobs and finish in seconds.
+> **Recommended setup:** Run on `ubuntu-slim` (cheaper 1-vCPU container runner) with a **sparse checkout of `**/OWNERS` from the default branch**—zero tree/blob API calls and tiny checkouts even on massive monorepos.
 
 ---
 
@@ -48,7 +48,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Sparse checkout downloads only OWNERS files instead of the entire monorepo
+          # Check out ONLY OWNERS files from the default branch (tamper-proof + tiny checkout)
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             **/OWNERS
           sparse-checkout-cone-mode: false
@@ -60,7 +61,7 @@ jobs:
           org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
 ```
 
-*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone. If you disable `validate-owners-on-change`, you can even skip `actions/checkout` completely since authoritative `OWNERS` files are fetched from the default branch via the GitHub API.)*
+*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone. Because the action is referenced by full path `ludocrata/owners_check@v1`, GitHub downloads the action bundle automatically—you only sparse-checkout your repo's `**/OWNERS` files.)*
 
 ---
 
@@ -73,7 +74,7 @@ jobs:
 - **Cross-folder reuse (`include`):** Copy ownership rules from another directory using relative or repository-root paths, with automatic circular dependency detection.
 - **Users, teams, and bots:** Grant ownership to GitHub users (`@alice`), organization teams (`@org/team-slug`), and bots (`dependabot[bot]`).
 - **Flexible enforcement modes:** Supports simple approval verification, stricter per-directory approval, author-as-owner options, and audit/validate-only mode.
-- **Default-branch enforcement (tamper-proof):** Approval requirements are always resolved from `OWNERS` files on the repository's **default branch** (not the PR branch), so a PR cannot edit `OWNERS` to approve itself. Meanwhile, `validate-owners-on-change` validates any newly created or modified `OWNERS` files from the PR head branch.
+- **Default-branch enforcement (tamper-proof, no bulk API calls):** Reads authoritative `OWNERS` files directly from a sparse checkout of the repository's **default branch** (`ref: ${{ github.event.repository.default_branch }}`), avoiding GitHub tree-truncation limits and bulk API calls while preventing PRs from editing `OWNERS` to approve themselves. When a PR edits an `OWNERS` file, `validate-owners-on-change` validates only the modified PR-head `OWNERS` file(s).
 - **Clear failure reporting:** Posts (and updates) a concise PR comment explaining which files lack approval and who can approve, plus workflow log error annotations (`::error::`) and a Job Summary.
 - **Merge Queue friendly:** Succeeds as a safe NOOP on `merge_group` events by default, with an opt-in mode to enforce checks on merge queues.
 - **Two actions in one repository:**
@@ -145,9 +146,10 @@ jobs:
   owners:
     runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast PR checks
     steps:
-      - name: Sparse checkout OWNERS files only
+      - name: Sparse checkout default-branch OWNERS files
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             **/OWNERS
           sparse-checkout-cone-mode: false
@@ -176,7 +178,8 @@ jobs:
 | `comment-on-failure` | `true` | Posts/updates a PR comment detailing missing approvals or invalid `OWNERS` entries. Removes or updates the comment once passing. |
 | `merge-group-behavior` | `noop` | Behavior on `merge_group` events: `noop` (succeed immediately) or `enforce` (verify approvals for PRs in the merge group). |
 | `owners-filename` | `OWNERS` | Custom filename if you prefer a different name. |
-| `owners-ref` | `""` *(default branch)* | Git ref to read authoritative `OWNERS` files from for approval enforcement (automatically uses the repository's default branch). |
+| `owners-path` | `.` | Path (relative to workspace) containing the sparse checkout of authoritative default-branch `OWNERS` files. |
+| `pr-owners-path` | `""` | Optional path containing a checkout of PR-head `OWNERS` files (skips fetching modified `OWNERS` files via API). |
 
 #### Outputs
 

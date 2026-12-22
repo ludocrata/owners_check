@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { evaluateApprovals } from '../core/evaluator.ts';
 import { COMMENT_MARKER, formatFailureMarkdown, formatSuccessMarkdown } from '../core/format.ts';
-import { OwnersResolver, type OwnersStore } from '../core/resolver.ts';
+import { OverlayOwnersStore, OwnersResolver, type OwnersStore } from '../core/resolver.ts';
 import type {
   EvaluationResult,
   FileOwnership,
@@ -60,20 +60,53 @@ function dedupeIssues(issues: readonly OwnersIssue[]): OwnersIssue[] {
   return result;
 }
 
+async function buildPrHeadStore(
+  defaultBranchStore: OwnersStore,
+  explicitPrHeadStore: OwnersStore | undefined,
+  modifiedOwnersPaths: readonly string[],
+  prHeadSha: string | undefined,
+  client: GitHubClient,
+): Promise<OwnersStore> {
+  if (explicitPrHeadStore) {
+    return explicitPrHeadStore;
+  }
+  if (!prHeadSha || modifiedOwnersPaths.length === 0) {
+    return defaultBranchStore;
+  }
+
+  // Fetch only the OWNERS files modified in this PR and overlay them onto the
+  // default-branch checkout so includes resolve cleanly without extra checkouts.
+  const overrides = new Map<string, string | null>();
+  await Promise.all(
+    modifiedOwnersPaths.map(async (filePath) => {
+      const content = await client.getFileContentAtRef(filePath, prHeadSha);
+      overrides.set(filePath, content);
+    }),
+  );
+  return new OverlayOwnersStore(defaultBranchStore, overrides);
+}
+
 async function evaluateSinglePr(
   prNumber: number,
   knownAuthor: string | undefined,
+  knownHeadSha: string | undefined,
   defaultBranchStore: OwnersStore,
-  prHeadStore: OwnersStore,
+  explicitPrHeadStore: OwnersStore | undefined,
   client: GitHubClient,
   config: PrCheckConfig,
   logger: ActionLogger,
 ): Promise<SinglePrOutcome> {
   const defaultResolver = new OwnersResolver(defaultBranchStore);
-  const prHeadResolver = new OwnersResolver(prHeadStore);
   const changedFiles = await client.listPullRequestFiles(prNumber);
   const approvers = await client.listPullRequestApprovers(prNumber);
-  const prAuthor = knownAuthor ?? (await client.getPullRequestAuthor(prNumber));
+
+  let prAuthor = knownAuthor;
+  let prHeadSha = knownHeadSha;
+  if (prAuthor === undefined || prHeadSha === undefined) {
+    const info = await client.getPullRequestInfo(prNumber);
+    prAuthor = prAuthor ?? info.author;
+    prHeadSha = prHeadSha ?? info.headSha;
+  }
 
   const issues: OwnersIssue[] = [];
   const fileOwnerships: FileOwnership[] = [];
@@ -90,22 +123,33 @@ async function evaluateSinglePr(
     }
   }
 
-  // Validate newly created or modified OWNERS files from the PR head branch
-  // while keeping approval enforcement anchored to the default branch.
+  // Validate newly created or modified OWNERS files against the PR head while
+  // keeping approval enforcement anchored to the default-branch checkout.
   if (config.validateOwnersOnChange) {
-    const modifiedOwnersFiles = changedFiles.filter(
-      (f) => path.posix.basename(f) === config.ownersFilename && prHeadStore.exists(f),
+    const modifiedOwnersPaths = changedFiles.filter(
+      (f) => path.posix.basename(f) === config.ownersFilename,
     );
-    if (modifiedOwnersFiles.length > 0) {
-      const validation = prHeadResolver.validateOwnersFiles(modifiedOwnersFiles);
-      issues.push(...validation.issues);
+    if (modifiedOwnersPaths.length > 0) {
+      const prHeadStore = await buildPrHeadStore(
+        defaultBranchStore,
+        explicitPrHeadStore,
+        modifiedOwnersPaths,
+        prHeadSha,
+        client,
+      );
+      const existingModified = modifiedOwnersPaths.filter((f) => prHeadStore.exists(f));
+      if (existingModified.length > 0) {
+        const prHeadResolver = new OwnersResolver(prHeadStore);
+        const validation = prHeadResolver.validateOwnersFiles(existingModified);
+        issues.push(...validation.issues);
 
-      const directEntries: OwnerEntry[] = [];
-      for (const parsed of validation.files) {
-        directEntries.push(...parsed.owners);
+        const directEntries: OwnerEntry[] = [];
+        for (const parsed of validation.files) {
+          directEntries.push(...parsed.owners);
+        }
+        const accessIssues = await validateOwnersAccess(directEntries, client);
+        issues.push(...accessIssues);
       }
-      const accessIssues = await validateOwnersAccess(directEntries, client);
-      issues.push(...accessIssues);
     }
   }
 
@@ -181,7 +225,7 @@ async function evaluateSinglePr(
 export async function runPrCheck(
   context: ActionContext,
   defaultBranchStore: OwnersStore,
-  prHeadStore: OwnersStore,
+  prHeadStore: OwnersStore | undefined,
   client: GitHubClient,
   config: PrCheckConfig,
   logger: ActionLogger,
@@ -227,6 +271,7 @@ export async function runPrCheck(
         await evaluateSinglePr(
           prNum,
           undefined,
+          undefined,
           defaultBranchStore,
           prHeadStore,
           client,
@@ -264,6 +309,7 @@ export async function runPrCheck(
   const outcome = await evaluateSinglePr(
     pr.number,
     pr.user?.login,
+    pr.head?.sha,
     defaultBranchStore,
     prHeadStore,
     client,

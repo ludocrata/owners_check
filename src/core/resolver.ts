@@ -92,6 +92,55 @@ export class MemoryOwnersStore implements OwnersStore {
   }
 }
 
+/**
+ * Overlays in-memory file overrides (or `null` for deletions) on top of a base store.
+ * Used to validate PR-modified OWNERS files without mutating the default-branch checkout.
+ */
+export class OverlayOwnersStore implements OwnersStore {
+  readonly ownersFilename: string;
+  private readonly base: OwnersStore;
+  private readonly overrides: ReadonlyMap<string, string | null>;
+
+  constructor(base: OwnersStore, overrides: ReadonlyMap<string, string | null>) {
+    this.base = base;
+    this.ownersFilename = base.ownersFilename;
+    this.overrides = overrides;
+  }
+
+  exists(repoRelativePath: string): boolean {
+    if (this.overrides.has(repoRelativePath)) {
+      return this.overrides.get(repoRelativePath) !== null;
+    }
+    return this.base.exists(repoRelativePath);
+  }
+
+  read(repoRelativePath: string): string {
+    if (this.overrides.has(repoRelativePath)) {
+      const value = this.overrides.get(repoRelativePath);
+      if (value === null || value === undefined) {
+        throw new Error(`File deleted in OverlayOwnersStore: ${repoRelativePath}`);
+      }
+      return value;
+    }
+    return this.base.read(repoRelativePath);
+  }
+
+  listOwnersFiles(): string[] {
+    const paths = new Set(this.base.listOwnersFiles());
+    for (const [filePath, content] of this.overrides) {
+      if (path.posix.basename(filePath) !== this.ownersFilename) {
+        continue;
+      }
+      if (content === null) {
+        paths.delete(filePath);
+      } else {
+        paths.add(filePath);
+      }
+    }
+    return [...paths].sort();
+  }
+}
+
 export interface DirectResolutionResult {
   readonly parsed: ParsedOwnersFile;
   readonly owners: readonly OwnerEntry[];

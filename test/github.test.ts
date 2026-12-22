@@ -82,20 +82,13 @@ describe('context helpers', () => {
 });
 
 describe('OctokitGitHubClient against mock HTTP server', () => {
-  it('loads default branch OWNERS files via Git Trees + base64 Blobs while skipping node_modules', async () => {
-    const treeFiles: Record<string, string> = {
-      OWNERS: '@root-owner\n',
-      'node_modules/pkg/OWNERS': 'invalid syntax\n',
-      'README.md': '# Hello',
-    };
-    // Create > 10 OWNERS files to exercise batching
-    for (let i = 0; i < 12; i++) {
-      treeFiles[`pkg-${i}/OWNERS`] = `@owner-${i}\n`;
-    }
-
+  it('fetches single file content at ref (decoding base64), returns null on 404, and propagates 500', async () => {
     activeServer = await startMockGitHubServer({
-      defaultBranch: 'main',
-      treeFiles,
+      contentsByRef: {
+        prhead123: {
+          'services/OWNERS': '@alice\n@bob\n',
+        },
+      },
     });
 
     const client = new OctokitGitHubClient({
@@ -105,29 +98,14 @@ describe('OctokitGitHubClient against mock HTTP server', () => {
       baseUrl: activeServer.baseUrl,
     });
 
-    assert.equal(await client.getDefaultBranch(), 'main');
-    const store = await client.loadOwnersStoreFromRef('main', 'OWNERS');
-    const listed = store.listOwnersFiles();
-    assert.equal(listed.length, 13);
-    assert.equal(store.exists('node_modules/pkg/OWNERS'), false);
-    assert.equal(store.read('OWNERS'), '@root-owner\n');
-    assert.equal(store.read('pkg-11/OWNERS'), '@owner-11\n');
-  });
+    assert.equal(
+      await client.getFileContentAtRef('services/OWNERS', 'prhead123'),
+      '@alice\n@bob\n',
+    );
+    assert.equal(await client.getFileContentAtRef('deleted/OWNERS', 'prhead123'), null);
 
-  it('returns empty store on 404/409 empty repository tree and propagates 500', async () => {
-    activeServer = await startMockGitHubServer({ treeStatus: 409 });
-    const client = new OctokitGitHubClient({
-      owner: 'ludocrata',
-      repo: 'owners_check',
-      token: 'ghs_test_token',
-      baseUrl: activeServer.baseUrl,
-    });
-
-    const emptyStore = await client.loadOwnersStoreFromRef('main', 'OWNERS');
-    assert.deepEqual(emptyStore.listOwnersFiles(), []);
-
-    activeServer.state.treeStatus = 500;
-    await assert.rejects(() => client.loadOwnersStoreFromRef('main', 'OWNERS'));
+    activeServer.state.contentStatus = 500;
+    await assert.rejects(() => client.getFileContentAtRef('services/OWNERS', 'prhead123'));
   });
 
   it('paginates PR files, reviews, comments, and team members across multiple pages', async () => {
@@ -144,6 +122,7 @@ describe('OctokitGitHubClient against mock HTTP server', () => {
         ],
       },
       prAuthors: { 5: 'dev-author' },
+      prHeadShas: { 5: 'headsha5' },
       commitPrs: { sha999: [5, 6] },
       teamMembers: {
         'acme/core': { status: 200, members: ['Alice', 'Bob', 'Carol', 'Dave', 'Eve'] },
@@ -166,7 +145,10 @@ describe('OctokitGitHubClient against mock HTTP server', () => {
       'e.ts',
     ]);
     assert.deepEqual([...(await client.listPullRequestApprovers(5))].sort(), ['alice', 'carol']);
-    assert.equal(await client.getPullRequestAuthor(5), 'dev-author');
+    assert.deepEqual(await client.getPullRequestInfo(5), {
+      author: 'dev-author',
+      headSha: 'headsha5',
+    });
     assert.deepEqual(await client.listPrNumbersForCommit('sha999'), [5, 6]);
 
     const members = await client.listTeamMembers('acme', 'core');

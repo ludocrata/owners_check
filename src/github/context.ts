@@ -5,6 +5,9 @@ export interface PullRequestPayload {
   readonly user?: {
     readonly login?: string;
   };
+  readonly head?: {
+    readonly sha?: string;
+  };
 }
 
 export interface MergeGroupPayload {

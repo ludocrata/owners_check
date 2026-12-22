@@ -1,6 +1,4 @@
-import path from 'node:path';
 import { Octokit } from '@octokit/rest';
-import { MemoryOwnersStore, type OwnersStore } from '../core/resolver.ts';
 
 export interface AccessCheckResult {
   readonly ok: boolean;
@@ -10,11 +8,10 @@ export interface AccessCheckResult {
 
 export interface GitHubClient {
   readonly hasOrgToken: boolean;
-  getDefaultBranch(): Promise<string>;
-  loadOwnersStoreFromRef(ref: string, ownersFilename: string): Promise<OwnersStore>;
+  getFileContentAtRef(filePath: string, ref: string): Promise<string | null>;
   listPullRequestFiles(prNumber: number): Promise<string[]>;
   listPullRequestApprovers(prNumber: number): Promise<Set<string>>;
-  getPullRequestAuthor(prNumber: number): Promise<string | undefined>;
+  getPullRequestInfo(prNumber: number): Promise<{ author?: string; headSha?: string }>;
   listPrNumbersForCommit(sha: string): Promise<number[]>;
   upsertPrComment(
     prNumber: number,
@@ -107,66 +104,29 @@ export class OctokitGitHubClient implements GitHubClient {
       : null;
   }
 
-  async getDefaultBranch(): Promise<string> {
-    const { data } = await this.octokit.repos.get({
-      owner: this.owner,
-      repo: this.repo,
-    });
-    return data.default_branch;
-  }
-
-  async loadOwnersStoreFromRef(ref: string, ownersFilename: string): Promise<OwnersStore> {
-    let treeData: {
-      tree: Array<{ path?: string; type?: string; sha?: string }>;
-      truncated?: boolean;
-    };
+  /**
+   * Fetches a single file at `ref`, returning `null` if deleted or absent (404).
+   * Called only for OWNERS files modified in a PR when validating PR changes.
+   */
+  async getFileContentAtRef(filePath: string, ref: string): Promise<string | null> {
     try {
-      const response = await this.octokit.git.getTree({
+      const { data } = await this.octokit.repos.getContent({
         owner: this.owner,
         repo: this.repo,
-        tree_sha: ref,
-        recursive: 'true',
+        path: filePath,
+        ref,
       });
-      treeData = response.data;
+      if (Array.isArray(data) || data.type !== 'file' || typeof data.content !== 'string') {
+        return null;
+      }
+      const encoding = data.encoding === 'base64' ? 'base64' : 'utf8';
+      return Buffer.from(data.content, encoding).toString('utf8');
     } catch (error) {
-      const status = getHttpStatus(error);
-      if (status === 404 || status === 409) {
-        return new MemoryOwnersStore({}, ownersFilename);
+      if (getHttpStatus(error) === 404) {
+        return null;
       }
       throw error;
     }
-
-    const ownerEntries = treeData.tree.filter((entry) => {
-      if (entry.type !== 'blob' || !entry.path || !entry.sha) {
-        return false;
-      }
-      if (entry.path.split('/').includes('node_modules')) {
-        return false;
-      }
-      return path.posix.basename(entry.path) === ownersFilename;
-    });
-
-    const files: Record<string, string> = {};
-    const batchSize = 10;
-    for (let i = 0; i < ownerEntries.length; i += batchSize) {
-      const batch = ownerEntries.slice(i, i + batchSize);
-      await Promise.all(
-        batch.map(async (entry) => {
-          if (!entry.path || !entry.sha) {
-            return;
-          }
-          const blob = await this.octokit.git.getBlob({
-            owner: this.owner,
-            repo: this.repo,
-            file_sha: entry.sha,
-          });
-          const encoding = blob.data.encoding === 'base64' ? 'base64' : 'utf8';
-          files[entry.path] = Buffer.from(blob.data.content, encoding).toString('utf8');
-        }),
-      );
-    }
-
-    return new MemoryOwnersStore(files, ownersFilename);
   }
 
   async listPullRequestFiles(prNumber: number): Promise<string[]> {
@@ -189,13 +149,16 @@ export class OctokitGitHubClient implements GitHubClient {
     return computeActiveApprovers(reviews);
   }
 
-  async getPullRequestAuthor(prNumber: number): Promise<string | undefined> {
+  async getPullRequestInfo(prNumber: number): Promise<{ author?: string; headSha?: string }> {
     const { data } = await this.octokit.pulls.get({
       owner: this.owner,
       repo: this.repo,
       pull_number: prNumber,
     });
-    return data.user?.login;
+    return {
+      ...(data.user?.login ? { author: data.user.login } : {}),
+      ...(data.head?.sha ? { headSha: data.head.sha } : {}),
+    };
   }
 
   async listPrNumbersForCommit(sha: string): Promise<number[]> {
