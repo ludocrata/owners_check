@@ -21,6 +21,9 @@ jobs:
           python-version: '3.13'
 
       - name: Run pre-commit hooks
+        env:
+          # Required because ludocrata/owners_check uses Git SHA-256 object format
+          GIT_DEFAULT_HASH: sha256
         run: |
           python -m pip install --quiet pre-commit
           pre-commit run --all-files --show-diff-on-failure
