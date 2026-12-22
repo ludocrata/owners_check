@@ -1,6 +1,6 @@
 {
   "name": "@ludocrata/owners-check",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Hierarchical OWNERS replacement for GitHub CODEOWNERS with GitHub Actions and pre-commit support",
   "type": "module",
   "license": "MIT",
