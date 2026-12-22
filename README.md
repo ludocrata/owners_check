@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast PR checks
     steps:
       - name: Sparse checkout default-branch OWNERS files
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
@@ -201,7 +201,7 @@ jobs:
     runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast repository audits
     steps:
       - name: Sparse checkout OWNERS files only
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             **/OWNERS
@@ -328,17 +328,21 @@ owners_check/
 
 ## Development & Maintenance
 
-Once scaffolded, standard workflows will include:
+Standard development commands (managed with `pnpm` and `pnpm-lock.yaml`):
 
 ```bash
-npm install
-npm test            # Run unit & integration tests
-npm run typecheck   # Strict TypeScript check
-npm run lint        # Biome lint & format check
-npm run bundle      # Build minimal node24 dist/ bundles with esbuild
+pnpm install --frozen-lockfile
+pnpm test               # Run built-in node:test suite
+pnpm run test:coverage  # Run tests with coverage gate (>=90% lines, >=85% branches)
+pnpm run typecheck      # Strict TypeScript check
+pnpm run lint           # Biome lint & format check
+pnpm run bundle         # Build minimal node24 dist/ bundles with esbuild
+pnpm run check          # Run full verification pipeline
 ```
 
-Maintenance skills under `.agents/skills/` will standardize common tasks such as cutting tagged releases (`v1.x.y` + moving major tag `v1`), verifying committed `dist/` bundles match `src/`, and upgrading `@actions/*` and Node runtimes.
+All external GitHub Actions in `.github/workflows/` are pinned by commit SHA with trailing `# vX.Y.Z` semver comments and kept up to date via `.github/dependabot.yml` (alongside `pnpm-lock.yaml`).
+
+Maintenance skills under `.agents/skills/` standardize common tasks such as cutting tagged releases (`v1.x.y` + moving major tag `v1`), verifying committed `dist/` bundles match `src/`, and upgrading `@octokit/rest`, `@actions/core`, and Node runtimes.
 
 ---
 

@@ -13,19 +13,20 @@ description: Safely upgrade @octokit/rest, @actions/core, esbuild, TypeScript, B
 ## Upgrade Steps
 1. Check outdated packages:
    ```bash
-   npm outdated
+   pnpm outdated
    ```
-2. Upgrade target packages in `package.json` and update `package-lock.json`:
+2. Upgrade target packages in `package.json` and update `pnpm-lock.yaml`:
    ```bash
-   npm update
+   pnpm update
    ```
    If upgrading `@biomejs/biome`, also update the `$schema` URL in `biome.json`.
 3. If upgrading the GitHub Actions Node runtime (e.g., future `node26`):
    - Update `runs.using` in `action.yml` and `validate/action.yml`.
    - Update `target` in `scripts/build.mjs`.
    - Update `engines.node` in `package.json`, `@types/node`, and `.github/workflows/ci.yml`.
-4. Run full verification and rebuild bundles:
+4. Ensure all external GitHub Actions in `.github/workflows/` remain pinned to full 40-char commit SHAs with trailing `# vX.Y.Z` semver comments (Dependabot updates both SHA and comment automatically).
+5. Run full verification and rebuild bundles:
    ```bash
-   npm run check
+   pnpm run check
    ```
-5. Review `git diff dist/` and confirm bundle sizes remain compact.
+6. Review `git diff dist/` and confirm bundle sizes remain compact.

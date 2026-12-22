@@ -163,6 +163,28 @@ describe('action.yml manifest contracts', () => {
       );
     }
   });
+
+  it('pins every external GitHub Action in .github/workflows/ by commit SHA with a semver comment', () => {
+    const workflowsDir = path.join(REPO_ROOT, '.github', 'workflows');
+    const files = fs.readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'));
+    assert.ok(files.length > 0);
+
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(workflowsDir, file), 'utf8');
+      for (const line of content.split(/\r?\n/)) {
+        const match = /^\s*(?:-\s*)?uses:\s*(.+)$/.exec(line);
+        if (!match?.[1]) continue;
+        const target = match[1].trim();
+        // Self-repository references ($/...) resolve at the exact running commit
+        if (target.startsWith('$/')) continue;
+        assert.match(
+          target,
+          /^[^@\s]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+/,
+          `Unpinned action in ${file}: "${target}" (expected full SHA + "# vX.Y.Z" comment)`,
+        );
+      }
+    }
+  });
 });
 
 describe('end-to-end bundled dist/*.cjs execution', () => {
