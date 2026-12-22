@@ -22,10 +22,11 @@
   "scripts": {
     "bundle": "node scripts/build.mjs",
     "test": "node --test 'test/**/*.test.ts'",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-lines=90 --test-coverage-branches=85 'test/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check": "npm run typecheck && npm run lint && npm test && npm run bundle"
+    "check": "npm run typecheck && npm run lint && npm run bundle && npm run test:coverage"
   },
   "devDependencies": {
     "@actions/core": "^3.0.1",

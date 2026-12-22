@@ -15,6 +15,7 @@ export interface PreCommitCliOptions {
   readonly ownersFilename: string;
   readonly token?: string;
   readonly orgToken?: string;
+  readonly apiUrl?: string;
   readonly help: boolean;
 }
 
@@ -35,6 +36,7 @@ export function parseCliArgs(
   let ownersFilename = 'OWNERS';
   let token: string | undefined = env.GITHUB_TOKEN ?? env.GH_TOKEN;
   let orgToken: string | undefined = env.OWNERS_ORG_TOKEN;
+  const apiUrl: string | undefined = env.GITHUB_API_URL;
   let help = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -71,6 +73,7 @@ export function parseCliArgs(
     ownersFilename,
     ...(token !== undefined ? { token } : {}),
     ...(orgToken !== undefined ? { orgToken } : {}),
+    ...(apiUrl !== undefined ? { apiUrl } : {}),
     help,
   };
 }
@@ -97,10 +100,11 @@ function detectRepoFromGit(repoRoot: string): string | null {
   }
 }
 
-function detectTokenFromGhCli(): string | undefined {
+function detectTokenFromGhCli(env: NodeJS.ProcessEnv = process.env): string | undefined {
   try {
     const out = execFileSync('gh', ['auth', 'token'], {
       encoding: 'utf8',
+      env,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return out.length > 0 ? out : undefined;
@@ -177,7 +181,7 @@ export async function runPreCommitCli(
         return 1;
       }
 
-      const token = options.token ?? detectTokenFromGhCli();
+      const token = options.token ?? detectTokenFromGhCli(overrides?.env);
       if (!token) {
         io.stderr(
           'Error: --check-access requires GITHUB_TOKEN, GH_TOKEN, --token, or an authenticated `gh` CLI session.',
@@ -191,6 +195,7 @@ export async function runPreCommitCli(
         repo,
         token,
         ...(options.orgToken ? { orgToken: options.orgToken } : {}),
+        ...(options.apiUrl ? { baseUrl: options.apiUrl } : {}),
       });
     }
 

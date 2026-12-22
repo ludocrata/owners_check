@@ -340,10 +340,125 @@ describe('PR check action runner', () => {
     assert.equal(result.passed, false);
     assert.equal(result.outcomes[0]?.evaluation.unapprovedFiles.length, 2);
   });
+
+  it('enforces multi-PR merge_group batches via commit fallback and logs fork comment warnings', async () => {
+    const store = new MemoryOwnersStore({
+      OWNERS: '@alice\n',
+      'sub/OWNERS': 'set noparent\n@bob\n',
+    });
+    const client = createMockClient({
+      commitPrs: { batchsha: [50, 51] },
+      prFiles: { 50: ['README.md'], 51: ['sub/app.ts'] },
+      prApprovers: { 50: ['alice'], 51: [] },
+      prAuthors: { 50: 'dev1', 51: 'dev2' },
+      commentWarning: 'HTTP 403 fork warning',
+    });
+    const logger = createMockLogger();
+
+    const result = await runPrCheck(
+      {
+        owner: 'ludocrata',
+        repo: 'owners_check',
+        eventName: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/main/batch-xyz',
+        sha: 'batchsha',
+        apiUrl: 'https://api.github.com',
+        payload: {
+          merge_group: {
+            head_ref: 'refs/heads/gh-readonly-queue/main/batch-xyz',
+            head_sha: 'batchsha',
+          },
+        },
+      },
+      store,
+      store,
+      client,
+      { ...DEFAULT_CONFIG, mergeGroupBehavior: 'enforce' },
+      logger,
+    );
+
+    assert.equal(result.passed, false);
+    assert.equal(result.outcomes.length, 2);
+    assert.ok(logger.warnings.some((w) => w.includes('HTTP 403')));
+    assert.match(logger.failedMessage ?? '', /#51/);
+  });
+
+  it('fails cleanly on unresolved merge_group and unsupported events', async () => {
+    const store = new MemoryOwnersStore({ OWNERS: '@alice\n' });
+
+    const mergeLogger = createMockLogger();
+    const mergeResult = await runPrCheck(
+      {
+        owner: 'ludocrata',
+        repo: 'owners_check',
+        eventName: 'merge_group',
+        ref: 'refs/heads/unknown',
+        sha: 'nosha',
+        apiUrl: 'https://api.github.com',
+        payload: {},
+      },
+      store,
+      store,
+      createMockClient({}),
+      { ...DEFAULT_CONFIG, mergeGroupBehavior: 'enforce' },
+      mergeLogger,
+    );
+    assert.equal(mergeResult.passed, false);
+    assert.match(mergeLogger.failedMessage ?? '', /Could not resolve/);
+
+    const pushLogger = createMockLogger();
+    const pushResult = await runPrCheck(
+      {
+        owner: 'ludocrata',
+        repo: 'owners_check',
+        eventName: 'push',
+        ref: 'refs/heads/main',
+        sha: 'abc',
+        apiUrl: 'https://api.github.com',
+        payload: {},
+      },
+      store,
+      store,
+      createMockClient({}),
+      DEFAULT_CONFIG,
+      pushLogger,
+    );
+    assert.equal(pushResult.passed, false);
+    assert.match(pushLogger.failedMessage ?? '', /Unsupported event "push"/);
+  });
+
+  it('enforces default-branch owner when a PR deletes an OWNERS file', async () => {
+    const defaultStore = new MemoryOwnersStore({
+      OWNERS: '@alice\n',
+      'sub/OWNERS': 'set noparent\n@bob\n',
+    });
+    const prHeadWithoutSub = new MemoryOwnersStore({ OWNERS: '@alice\n' });
+    const logger = createMockLogger();
+
+    const result = await runPrCheck(
+      {
+        owner: 'ludocrata',
+        repo: 'owners_check',
+        eventName: 'pull_request',
+        ref: 'refs/pull/60/merge',
+        sha: 'del123',
+        apiUrl: 'https://api.github.com',
+        payload: { pull_request: { number: 60, user: { login: 'dev' } } },
+      },
+      defaultStore,
+      prHeadWithoutSub,
+      createMockClient({ prFiles: { 60: ['sub/OWNERS'] }, prApprovers: { 60: ['alice'] } }),
+      { ...DEFAULT_CONFIG, requireOwnersForAllFiles: true },
+      logger,
+    );
+
+    assert.equal(result.passed, false);
+    assert.equal(result.outcomes[0]?.evaluation.unapprovedFiles[0]?.filePath, 'sub/OWNERS');
+  });
 });
 
 describe('validate-all sub-action and pre-commit CLI', () => {
-  it('validates all OWNERS files and checks repo access', async () => {
+  it('validates all OWNERS files and reports failures in summary and annotations', async () => {
     const store = new MemoryOwnersStore({
       OWNERS: '@alice\n@acme/core\ndependabot[bot]\n',
     });
@@ -364,6 +479,19 @@ describe('validate-all sub-action and pre-commit CLI', () => {
     assert.equal(result.valid, true);
     assert.equal(result.filesChecked, 1);
     assert.equal(logger.outputs.valid, 'true');
+
+    // Failing validate-all emits annotations and failure summary table
+    const failLogger = createMockLogger();
+    const failResult = await runValidateAll(
+      new MemoryOwnersStore({ OWNERS: '@revoked\n' }),
+      createMockClient({ userAccess: {} }),
+      { checkAccess: true, ownersFilename: 'OWNERS' },
+      failLogger,
+    );
+    assert.equal(failResult.valid, false);
+    assert.equal(failLogger.errors.length, 1);
+    assert.ok(failLogger.failedMessage);
+    assert.match(failLogger.summaries[0] ?? '', /Validation Failed/);
   });
 
   it('pre-commit CLI validates modified files and reports access errors', async () => {
