@@ -18,11 +18,10 @@ function ownerMatchesLogin(
   loginLower: string,
   teamMembers: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
-  if (owner.kind === 'user' || owner.kind === 'bot') {
-    return owner.login === loginLower;
+  if (owner.kind === 'team') {
+    return teamMembers.get(owner.login)?.has(loginLower) ?? false;
   }
-  const members = teamMembers.get(owner.login);
-  return members ? members.has(loginLower) : false;
+  return owner.login === loginLower;
 }
 
 function findQualifyingApprovers(
@@ -30,21 +29,14 @@ function findQualifyingApprovers(
   context: ApprovalContext,
   authorCountsAsOwner: boolean,
 ): string[] {
-  const candidates = new Set<string>();
-  for (const approver of context.approvers) {
-    candidates.add(approver.toLowerCase());
-  }
+  const candidates = new Set([...context.approvers].map((a) => a.toLowerCase()));
   if (authorCountsAsOwner && context.prAuthor) {
     candidates.add(context.prAuthor.toLowerCase());
   }
 
-  const matched: string[] = [];
-  for (const candidate of candidates) {
-    if (owners.some((owner) => ownerMatchesLogin(owner, candidate, context.teamMembers))) {
-      matched.push(candidate);
-    }
-  }
-  return matched.sort();
+  return [...candidates]
+    .filter((login) => owners.some((o) => ownerMatchesLogin(o, login, context.teamMembers)))
+    .sort();
 }
 
 export function evaluateApprovals(
@@ -69,14 +61,14 @@ export function evaluateApprovals(
   const unapprovedScopes: UnapprovedScope[] = [];
   const uncoveredFiles: string[] = [];
 
+  const handleUncovered = (filePath: string): void => {
+    (options.requireOwnersForAllFiles ? uncoveredFiles : approvedFiles).push(filePath);
+  };
+
   if (options.mode === 'simple') {
     for (const file of fileOwnerships) {
       if (file.effectiveOwners.length === 0) {
-        if (options.requireOwnersForAllFiles) {
-          uncoveredFiles.push(file.filePath);
-        } else {
-          approvedFiles.push(file.filePath);
-        }
+        handleUncovered(file.filePath);
         continue;
       }
 
@@ -85,7 +77,6 @@ export function evaluateApprovals(
         context,
         options.authorCountsAsOwner,
       );
-
       if (qualifying.length >= minApprovals) {
         approvedFiles.push(file.filePath);
       } else {
@@ -112,7 +103,7 @@ export function evaluateApprovals(
     };
   }
 
-  // per-directory mode: group files by their nearest governing OWNERS file
+  // per-directory mode: group files by nearest OWNERS file and check each scope independently.
   const scopes = new Map<
     string,
     { ownersFile: string; files: string[]; owners: readonly OwnerEntry[] }
@@ -120,52 +111,48 @@ export function evaluateApprovals(
 
   for (const file of fileOwnerships) {
     if (file.effectiveOwners.length === 0 || !file.nearestOwnersFile) {
-      if (options.requireOwnersForAllFiles) {
-        uncoveredFiles.push(file.filePath);
-      } else {
-        approvedFiles.push(file.filePath);
-      }
+      handleUncovered(file.filePath);
       continue;
     }
 
-    const scopeOwners =
-      file.nearestDirectOwners.length > 0 ? file.nearestDirectOwners : file.effectiveOwners;
     const existing = scopes.get(file.nearestOwnersFile);
     if (existing) {
       existing.files.push(file.filePath);
     } else {
+      const owners =
+        file.nearestDirectOwners.length > 0 ? file.nearestDirectOwners : file.effectiveOwners;
       scopes.set(file.nearestOwnersFile, {
         ownersFile: file.nearestOwnersFile,
         files: [file.filePath],
-        owners: scopeOwners,
+        owners,
       });
     }
   }
 
   for (const scope of scopes.values()) {
     const qualifying = findQualifyingApprovers(scope.owners, context, options.authorCountsAsOwner);
-
     if (qualifying.length >= minApprovals) {
       approvedFiles.push(...scope.files);
-    } else {
-      unapprovedScopes.push({
-        ownersFile: scope.ownersFile,
-        files: scope.files,
+      continue;
+    }
+
+    unapprovedScopes.push({
+      ownersFile: scope.ownersFile,
+      files: scope.files,
+      requiredApprovals: minApprovals,
+      currentApprovals: qualifying.length,
+      approvedBy: qualifying,
+      eligibleOwners: scope.owners,
+    });
+    for (const filePath of scope.files) {
+      unapprovedFiles.push({
+        filePath,
         requiredApprovals: minApprovals,
         currentApprovals: qualifying.length,
         approvedBy: qualifying,
         eligibleOwners: scope.owners,
+        nearestOwnersFile: scope.ownersFile,
       });
-      for (const filePath of scope.files) {
-        unapprovedFiles.push({
-          filePath,
-          requiredApprovals: minApprovals,
-          currentApprovals: qualifying.length,
-          approvedBy: qualifying,
-          eligibleOwners: scope.owners,
-          nearestOwnersFile: scope.ownersFile,
-        });
-      }
     }
   }
 

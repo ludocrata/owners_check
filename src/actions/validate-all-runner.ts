@@ -1,8 +1,8 @@
 import { OwnersResolver, type OwnersStore } from '../core/resolver.ts';
-import type { OwnerEntry, OwnersIssue } from '../core/types.ts';
+import type { OwnersIssue } from '../core/types.ts';
 import { validateOwnersAccess } from '../github/access.ts';
 import type { GitHubClient } from '../github/client.ts';
-import type { ActionLogger } from './pr-check-runner.ts';
+import type { ActionLogger } from './logger.ts';
 
 export interface ValidateAllConfig {
   readonly checkAccess: boolean;
@@ -21,25 +21,17 @@ export async function runValidateAll(
   config: ValidateAllConfig,
   logger: ActionLogger,
 ): Promise<ValidateAllResult> {
-  const resolver = new OwnersResolver(store);
-  const validation = resolver.validateAll();
+  const validation = new OwnersResolver(store).validateAll();
   const issues: OwnersIssue[] = [...validation.issues];
 
   if (config.checkAccess && client) {
-    const directEntries: OwnerEntry[] = [];
-    for (const file of validation.files) {
-      directEntries.push(...file.owners);
-    }
-    const accessIssues = await validateOwnersAccess(directEntries, client);
-    issues.push(...accessIssues);
+    const directEntries = validation.files.flatMap((file) => file.owners);
+    issues.push(...(await validateOwnersAccess(directEntries, client)));
   }
 
   const valid = issues.length === 0;
   for (const issue of issues) {
-    logger.error(`[${issue.code}] ${issue.message}`, {
-      file: issue.file,
-      startLine: issue.line,
-    });
+    logger.error(`[${issue.code}] ${issue.message}`, { file: issue.file, startLine: issue.line });
   }
 
   const summaryLines = valid
@@ -63,15 +55,11 @@ export async function runValidateAll(
   logger.setOutput('files-checked', String(validation.files.length));
   logger.setOutput('issues-count', String(issues.length));
 
-  if (!valid) {
-    logger.setFailed(`OWNERS validation failed with ${issues.length} issue(s).`);
-  } else {
+  if (valid) {
     logger.info(`All ${validation.files.length} ${config.ownersFilename} file(s) are valid.`);
+  } else {
+    logger.setFailed(`OWNERS validation failed with ${issues.length} issue(s).`);
   }
 
-  return {
-    valid,
-    filesChecked: validation.files.length,
-    issues,
-  };
+  return { valid, filesChecked: validation.files.length, issues };
 }

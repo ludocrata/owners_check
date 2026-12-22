@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import { DiskOwnersStore, OwnersResolver, type OwnersStore } from '../core/resolver.ts';
-import type { OwnerEntry, OwnersIssue } from '../core/types.ts';
+import type { OwnersIssue } from '../core/types.ts';
 import { validateOwnersAccess } from '../github/access.ts';
 import { type GitHubClient, OctokitGitHubClient } from '../github/client.ts';
 import { parseRepositorySlug } from '../github/context.ts';
@@ -28,88 +29,54 @@ export function parseCliArgs(
   argv: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): PreCommitCliOptions {
-  const files: string[] = [];
-  let all = false;
-  let checkAccess = false;
-  let repo: string | undefined = env.GITHUB_REPOSITORY;
-  let repoRoot = process.cwd();
-  let ownersFilename = 'OWNERS';
-  let token: string | undefined = env.GITHUB_TOKEN ?? env.GH_TOKEN;
-  let orgToken: string | undefined = env.OWNERS_ORG_TOKEN;
-  const apiUrl: string | undefined = env.GITHUB_API_URL;
-  let help = false;
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    allowPositionals: true,
+    options: {
+      help: { type: 'boolean', short: 'h', default: false },
+      all: { type: 'boolean', default: false },
+      'check-access': { type: 'boolean', default: false },
+      repo: { type: 'string' },
+      'repo-root': { type: 'string' },
+      'owners-filename': { type: 'string' },
+      token: { type: 'string' },
+      'org-token': { type: 'string' },
+    },
+  });
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? '';
-    if (arg === '--help' || arg === '-h') {
-      help = true;
-    } else if (arg === '--all') {
-      all = true;
-    } else if (arg === '--check-access') {
-      checkAccess = true;
-    } else if (arg === '--repo' && argv[i + 1]) {
-      repo = argv[++i];
-    } else if (arg === '--repo-root' && argv[i + 1]) {
-      repoRoot = argv[++i] ?? repoRoot;
-    } else if (arg === '--owners-filename' && argv[i + 1]) {
-      ownersFilename = argv[++i] ?? ownersFilename;
-    } else if (arg === '--token' && argv[i + 1]) {
-      token = argv[++i];
-    } else if (arg === '--org-token' && argv[i + 1]) {
-      orgToken = argv[++i];
-    } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
-    } else {
-      files.push(arg);
-    }
-  }
+  const repo = values.repo ?? env.GITHUB_REPOSITORY;
+  const token = values.token ?? env.GITHUB_TOKEN ?? env.GH_TOKEN;
+  const orgToken = values['org-token'] ?? env.OWNERS_ORG_TOKEN;
 
   return {
-    files,
-    all,
-    checkAccess,
+    files: positionals,
+    all: values.all,
+    checkAccess: values['check-access'],
     ...(repo !== undefined ? { repo } : {}),
-    repoRoot: path.resolve(repoRoot),
-    ownersFilename,
+    repoRoot: path.resolve(values['repo-root'] ?? process.cwd()),
+    ownersFilename: values['owners-filename'] ?? 'OWNERS',
     ...(token !== undefined ? { token } : {}),
     ...(orgToken !== undefined ? { orgToken } : {}),
-    ...(apiUrl !== undefined ? { apiUrl } : {}),
-    help,
+    ...(env.GITHUB_API_URL !== undefined ? { apiUrl: env.GITHUB_API_URL } : {}),
+    help: values.help,
   };
 }
 
 export function parseGitHubRepoFromRemoteUrl(remoteUrl: string): string | null {
-  const trimmed = remoteUrl.trim();
-  // SSH: git@github.com:owner/repo.git
-  const sshMatch = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(trimmed);
-  if (sshMatch?.[1]) {
-    return sshMatch[1];
-  }
-  return null;
+  const match = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(remoteUrl.trim());
+  return match?.[1] ?? null;
 }
 
-function detectRepoFromGit(repoRoot: string): string | null {
+function execSilent(cmd: string, args: string[], env?: NodeJS.ProcessEnv): string | null {
   try {
-    const url = execFileSync('git', ['-C', repoRoot, 'remote', 'get-url', 'origin'], {
+    const out = execFileSync(cmd, args, {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return parseGitHubRepoFromRemoteUrl(url);
-  } catch {
-    return null;
-  }
-}
-
-function detectTokenFromGhCli(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  try {
-    const out = execFileSync('gh', ['auth', 'token'], {
-      encoding: 'utf8',
-      env,
+      ...(env ? { env } : {}),
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    return out.length > 0 ? out : undefined;
+    return out.length > 0 ? out : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -131,11 +98,7 @@ Options:
 export async function runPreCommitCli(
   argv: readonly string[],
   io: CliIo = { stdout: console.log, stderr: console.error },
-  overrides?: {
-    store?: OwnersStore;
-    client?: GitHubClient;
-    env?: NodeJS.ProcessEnv;
-  },
+  overrides?: { store?: OwnersStore; client?: GitHubClient; env?: NodeJS.ProcessEnv },
 ): Promise<number> {
   let options: PreCommitCliOptions;
   try {
@@ -151,8 +114,6 @@ export async function runPreCommitCli(
   }
 
   const store = overrides?.store ?? new DiskOwnersStore(options.repoRoot, options.ownersFilename);
-  const resolver = new OwnersResolver(store);
-
   const targetFiles = options.all
     ? store.listOwnersFiles()
     : options.files
@@ -167,13 +128,14 @@ export async function runPreCommitCli(
     return 0;
   }
 
-  const validation = resolver.validateOwnersFiles(targetFiles);
+  const validation = new OwnersResolver(store).validateOwnersFiles(targetFiles);
   const issues: OwnersIssue[] = [...validation.issues];
 
   if (options.checkAccess) {
     let client = overrides?.client;
     if (!client) {
-      const repoSlug = options.repo ?? detectRepoFromGit(options.repoRoot);
+      const remoteUrl = execSilent('git', ['-C', options.repoRoot, 'remote', 'get-url', 'origin']);
+      const repoSlug = options.repo ?? (remoteUrl ? parseGitHubRepoFromRemoteUrl(remoteUrl) : null);
       if (!repoSlug) {
         io.stderr(
           'Error: --check-access requires --repo <owner/repo> or a GitHub "origin" git remote.',
@@ -181,7 +143,7 @@ export async function runPreCommitCli(
         return 1;
       }
 
-      const token = options.token ?? detectTokenFromGhCli(overrides?.env);
+      const token = options.token ?? execSilent('gh', ['auth', 'token'], overrides?.env);
       if (!token) {
         io.stderr(
           'Error: --check-access requires GITHUB_TOKEN, GH_TOKEN, --token, or an authenticated `gh` CLI session.',
@@ -199,12 +161,8 @@ export async function runPreCommitCli(
       });
     }
 
-    const directEntries: OwnerEntry[] = [];
-    for (const parsed of validation.files) {
-      directEntries.push(...parsed.owners);
-    }
-    const accessIssues = await validateOwnersAccess(directEntries, client);
-    issues.push(...accessIssues);
+    const directEntries = validation.files.flatMap((parsed) => parsed.owners);
+    issues.push(...(await validateOwnersAccess(directEntries, client)));
   }
 
   if (issues.length > 0) {
