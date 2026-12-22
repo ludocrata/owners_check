@@ -35,6 +35,10 @@ on:
         description: 'Filename to treat as an owners file.'
         type: string
         default: 'OWNERS'
+      status-context:
+        description: 'Commit status context name to deduplicate pull_request and pull_request_review checks (requires statuses: write on caller). Set empty string to fail the job directly.'
+        type: string
+        default: 'owners-check'
       runs-on:
         description: 'Runner label to execute the check on.'
         type: string
@@ -54,6 +58,9 @@ on:
 jobs:
   owners-check:
     runs-on: ${{ inputs.runs-on }}
+    concurrency:
+      group: owners-check-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     outputs:
       approved: ${{ steps.check.outputs.approved }}
       missing-approvals: ${{ steps.check.outputs.missing-approvals }}
@@ -122,3 +129,4 @@ jobs:
           owners-filename: ${{ inputs.owners-filename }}
           owners-path: .owners-default
           pr-owners-path: ${{ inputs.validate-owners-on-change && github.event.pull_request.head.sha != '' && '.owners-pr' || '' }}
+          status-context: ${{ inputs.status-context }}

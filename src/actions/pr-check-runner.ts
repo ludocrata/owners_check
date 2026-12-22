@@ -31,10 +31,12 @@ export interface PrCheckConfig {
   readonly commentOnFailure: boolean;
   readonly mergeGroupBehavior: MergeGroupBehavior;
   readonly ownersFilename: string;
+  readonly statusContext?: string;
 }
 
 export interface SinglePrOutcome {
   readonly prNumber: number;
+  readonly headSha?: string;
   readonly passed: boolean;
   readonly evaluation: EvaluationResult;
   readonly issues: readonly OwnersIssue[];
@@ -190,7 +192,58 @@ async function evaluateSinglePr(
     }
   }
 
-  return { prNumber: target.prNumber, passed, evaluation, issues: uniqueIssues };
+  return {
+    prNumber: target.prNumber,
+    ...(prHeadSha ? { headSha: prHeadSha } : {}),
+    passed,
+    evaluation,
+    issues: uniqueIssues,
+  };
+}
+
+function buildFailureDescription(outcome: SinglePrOutcome): string {
+  const parts: string[] = [];
+  if (outcome.evaluation.unapprovedFiles.length > 0) {
+    parts.push(`${outcome.evaluation.unapprovedFiles.length} unapproved file(s)`);
+  }
+  if (outcome.evaluation.uncoveredFiles.length > 0) {
+    parts.push(`${outcome.evaluation.uncoveredFiles.length} uncovered file(s)`);
+  }
+  if (outcome.issues.length > 0) {
+    parts.push(`${outcome.issues.length} OWNERS error(s)`);
+  }
+  return parts.length > 0 ? `Missing approvals: ${parts.join(', ')}` : 'OWNERS check failed';
+}
+
+/**
+ * Publishes a single commit status keyed by `(sha, statusContext)` so
+ * `pull_request` and `pull_request_review` events overwrite one check in place.
+ */
+async function publishCommitStatus(
+  client: GitHubClient,
+  context: ActionContext,
+  config: PrCheckConfig,
+  sha: string | undefined,
+  passed: boolean,
+  description: string,
+  logger: ActionLogger,
+): Promise<boolean> {
+  const statusContext = config.statusContext?.trim();
+  if (!statusContext || !sha) {
+    return false;
+  }
+
+  const res = await client.createCommitStatus({
+    sha,
+    context: statusContext,
+    state: passed ? 'success' : 'failure',
+    description,
+    ...(context.runUrl ? { targetUrl: context.runUrl } : {}),
+  });
+  if (res.warning) {
+    logger.warning(res.warning);
+  }
+  return res.ok;
 }
 
 async function resolveMergeGroupPrs(
@@ -215,8 +268,18 @@ export async function runPrCheck(
   logger: ActionLogger,
 ): Promise<PrCheckRunResult> {
   if (context.eventName === 'merge_group') {
+    const mergeHeadSha = context.payload.merge_group?.head_sha ?? context.sha;
     if (config.mergeGroupBehavior === 'noop') {
       logger.info('Skipping OWNERS check on "merge_group" (merge-group-behavior is "noop").');
+      await publishCommitStatus(
+        client,
+        context,
+        config,
+        mergeHeadSha,
+        true,
+        'Skipped on merge_group (noop)',
+        logger,
+      );
       logger.setOutput('approved', 'true');
       logger.setOutput('missing-approvals', '[]');
       return { passed: true, skippedReason: 'merge_group_noop', outcomes: [] };
@@ -224,9 +287,21 @@ export async function runPrCheck(
 
     const prNumbers = await resolveMergeGroupPrs(context, client);
     if (prNumbers.length === 0) {
+      const msg = 'Could not resolve associated pull request(s) for merge_group event.';
+      const published = await publishCommitStatus(
+        client,
+        context,
+        config,
+        mergeHeadSha,
+        false,
+        msg,
+        logger,
+      );
       logger.setOutput('approved', 'false');
       logger.setOutput('missing-approvals', '[]');
-      logger.setFailed('Could not resolve associated pull request(s) for merge_group event.');
+      if (!published) {
+        logger.setFailed(msg);
+      }
       return { passed: false, outcomes: [] };
     }
 
@@ -250,12 +325,24 @@ export async function runPrCheck(
       'missing-approvals',
       JSON.stringify(outcomes.flatMap((o) => o.evaluation.unapprovedFiles)),
     );
-    if (!allPassed) {
-      const failed = outcomes
-        .filter((o) => !o.passed)
-        .map((o) => `#${o.prNumber}`)
-        .join(', ');
-      logger.setFailed(`OWNERS check failed for merge_group PR(s): ${failed}`);
+    const failedList = outcomes
+      .filter((o) => !o.passed)
+      .map((o) => `#${o.prNumber}`)
+      .join(', ');
+    const statusDesc = allPassed
+      ? 'All merge_group PRs satisfy OWNERS requirements'
+      : `OWNERS check failed for merge_group PR(s): ${failedList}`;
+    const published = await publishCommitStatus(
+      client,
+      context,
+      config,
+      mergeHeadSha,
+      allPassed,
+      statusDesc,
+      logger,
+    );
+    if (!allPassed && !published) {
+      logger.setFailed(statusDesc);
     }
     return { passed: allPassed, outcomes };
   }
@@ -286,9 +373,23 @@ export async function runPrCheck(
   logger.setOutput('approved', String(outcome.passed));
   logger.setOutput('missing-approvals', JSON.stringify(outcome.evaluation.unapprovedFiles));
 
+  const statusSha = outcome.headSha ?? context.sha;
+  const statusDesc = outcome.passed
+    ? 'All OWNERS requirements satisfied'
+    : buildFailureDescription(outcome);
+  const published = await publishCommitStatus(
+    client,
+    context,
+    config,
+    statusSha,
+    outcome.passed,
+    statusDesc,
+    logger,
+  );
+
   if (outcome.passed) {
     logger.info(`OWNERS check passed for PR #${pr.number}.`);
-  } else {
+  } else if (!published) {
     logger.setFailed(
       `OWNERS check failed for PR #${pr.number}: ${outcome.evaluation.unapprovedFiles.length} unapproved file(s), ${outcome.evaluation.uncoveredFiles.length} uncovered file(s), ${outcome.issues.length} OWNERS error(s).`,
     );

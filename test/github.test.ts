@@ -53,12 +53,15 @@ describe('context helpers', () => {
         GITHUB_REF: 'refs/pull/7/merge',
         GITHUB_SHA: 'deadbeef',
         GITHUB_API_URL: 'https://ghe.example.com/api/v3',
+        GITHUB_SERVER_URL: 'https://ghe.example.com',
+        GITHUB_RUN_ID: '12345',
       });
 
       assert.equal(ctx.owner, 'ludocrata');
       assert.equal(ctx.repo, 'owners_check');
       assert.equal(ctx.eventName, 'pull_request');
       assert.equal(ctx.apiUrl, 'https://ghe.example.com/api/v3');
+      assert.equal(ctx.runUrl, 'https://ghe.example.com/ludocrata/owners_check/actions/runs/12345');
       assert.equal(ctx.payload.pull_request?.number, 7);
       assert.equal(ctx.payload.repository?.default_branch, 'trunk');
 
@@ -210,6 +213,42 @@ describe('OctokitGitHubClient against mock HTTP server', () => {
     );
     assert.equal(forkResult.updated, false);
     assert.match(forkResult.warning ?? '', /HTTP 403/);
+  });
+
+  it('publishes commit statuses with 140-char truncation and degrades gracefully on 403', async () => {
+    activeServer = await startMockGitHubServer({});
+    const client = new OctokitGitHubClient({
+      owner: 'ludocrata',
+      repo: 'owners_check',
+      token: 'ghs_token',
+      baseUrl: activeServer.baseUrl,
+    });
+
+    const longDesc = 'x'.repeat(200);
+    const okRes = await client.createCommitStatus({
+      sha: 'abc123',
+      context: 'owners-check',
+      state: 'failure',
+      description: longDesc,
+      targetUrl: 'https://github.com/ludocrata/owners_check/actions/runs/9',
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(activeServer.state.commitStatuses.length, 1);
+    assert.equal(activeServer.state.commitStatuses[0]?.description?.length, 140);
+    assert.equal(
+      activeServer.state.commitStatuses[0]?.target_url,
+      'https://github.com/ludocrata/owners_check/actions/runs/9',
+    );
+
+    activeServer.state.commitStatusWriteStatus = 403;
+    const forkRes = await client.createCommitStatus({
+      sha: 'abc123',
+      context: 'owners-check',
+      state: 'failure',
+      description: 'Missing approvals',
+    });
+    assert.equal(forkRes.ok, false);
+    assert.match(forkRes.warning ?? '', /HTTP 403/);
   });
 
   it('checks user, bot, and team permissions accurately across status codes', async () => {

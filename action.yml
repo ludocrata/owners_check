@@ -54,6 +54,10 @@ inputs:
     description: 'Optional path containing a checkout of PR-head OWNERS files for API-free modified-OWNERS validation.'
     required: false
     default: ''
+  status-context:
+    description: 'Commit status context name to publish on the PR/merge_group head SHA (e.g., "owners-check") to deduplicate pull_request and pull_request_review checks into a single required status. Requires "statuses: write"; falls back to failing the job if unavailable.'
+    required: false
+    default: ''
 
 outputs:
   approved:

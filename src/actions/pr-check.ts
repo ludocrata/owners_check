@@ -26,6 +26,7 @@ async function main(): Promise<void> {
       throw new Error(`Invalid "min-approvals" input "${minApprovalsRaw}". Must be >= 1.`);
     }
 
+    const statusContext = core.getInput('status-context').trim();
     const config: PrCheckConfig = {
       mode: parseChoice<VerificationMode>('mode', core.getInput('mode') || 'simple', [
         'simple',
@@ -43,6 +44,7 @@ async function main(): Promise<void> {
         ['noop', 'enforce'],
       ),
       ownersFilename: core.getInput('owners-filename') || 'OWNERS',
+      ...(statusContext ? { statusContext } : {}),
     };
 
     const context = loadActionContext();

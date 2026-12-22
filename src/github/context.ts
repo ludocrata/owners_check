@@ -26,6 +26,7 @@ export interface ActionContext {
   readonly ref: string;
   readonly sha: string;
   readonly apiUrl: string;
+  readonly runUrl?: string;
   readonly payload: GitHubEventPayload;
 }
 
@@ -47,6 +48,11 @@ export function loadActionContext(env: NodeJS.ProcessEnv = process.env): ActionC
     ? (JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) as GitHubEventPayload)
     : {};
 
+  const serverUrl = (env.GITHUB_SERVER_URL ?? 'https://github.com').replace(/\/+$/, '');
+  const runUrl = env.GITHUB_RUN_ID
+    ? `${serverUrl}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`
+    : undefined;
+
   return {
     owner,
     repo,
@@ -54,6 +60,7 @@ export function loadActionContext(env: NodeJS.ProcessEnv = process.env): ActionC
     ref: env.GITHUB_REF ?? '',
     sha: env.GITHUB_SHA ?? '',
     apiUrl: env.GITHUB_API_URL ?? 'https://api.github.com',
+    ...(runUrl ? { runUrl } : {}),
     payload,
   };
 }

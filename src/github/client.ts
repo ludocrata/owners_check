@@ -6,6 +6,14 @@ export interface AccessCheckResult {
   readonly missingOrgToken?: boolean;
 }
 
+export interface CommitStatusInput {
+  readonly sha: string;
+  readonly context: string;
+  readonly state: 'success' | 'failure';
+  readonly description: string;
+  readonly targetUrl?: string;
+}
+
 export interface GitHubClient {
   readonly hasOrgToken: boolean;
   getFileContentAtRef(filePath: string, ref: string): Promise<string | null>;
@@ -19,6 +27,7 @@ export interface GitHubClient {
     body: string,
     onlyIfExisting?: boolean,
   ): Promise<{ updated: boolean; warning?: string }>;
+  createCommitStatus(input: CommitStatusInput): Promise<{ ok: boolean; warning?: string }>;
   checkUserRepoAccess(username: string): Promise<AccessCheckResult>;
   checkBotAccess(botLogin: string): Promise<AccessCheckResult>;
   checkTeamRepoAccess(org: string, teamSlug: string): Promise<AccessCheckResult>;
@@ -208,6 +217,32 @@ export class OctokitGitHubClient implements GitHubClient {
         return {
           updated: false,
           warning: `Unable to post/update PR comment (HTTP ${status}). Expected on fork PRs or workflows without "pull-requests: write".`,
+        };
+      }
+      throw error;
+    }
+  }
+
+  async createCommitStatus(input: CommitStatusInput): Promise<{ ok: boolean; warning?: string }> {
+    const description =
+      input.description.length > 140 ? `${input.description.slice(0, 137)}...` : input.description;
+    try {
+      await this.octokit.repos.createCommitStatus({
+        owner: this.owner,
+        repo: this.repo,
+        sha: input.sha,
+        state: input.state,
+        context: input.context,
+        description,
+        ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
+      });
+      return { ok: true };
+    } catch (error) {
+      const status = getHttpStatus(error);
+      if (status === 403 || status === 404) {
+        return {
+          ok: false,
+          warning: `Unable to set commit status "${input.context}" (HTTP ${status}). Ensure "statuses: write" is granted (or expect fallback on fork PRs).`,
         };
       }
       throw error;
