@@ -35,6 +35,6 @@
     "@octokit/rest": "^22.0.1",
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "typescript": "^5.8.0"
+    "typescript": "^7.1.2"
   }
 }
