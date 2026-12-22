@@ -1,16 +1,69 @@
 # owners_check
 
-A lightweight, hierarchical replacement for GitHub's `CODEOWNERS`, built as a modern TypeScript GitHub Action suite with a companion `pre-commit` hook.
+A lightweight, hierarchical replacement for GitHub's `CODEOWNERS` — **built especially for monorepos**, without the noisy auto-review notification spam.
 
-Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside the directories they govern. Ownership flows naturally down the directory tree, supports explicit opt-out and cross-folder reuse, detects circular references, validates repository access for users, teams, and bots, and runs with least-privilege permissions.
+Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside each service, package, or directory they govern. Unlike native `CODEOWNERS`—which automatically requests reviews and floods entire teams with notifications on every PR—`owners_check` stays silent while PRs are in progress and only verifies that an eligible owner has approved.
 
 > **Runtime:** Node.js 24 (`using: 'node24'`) · **SDKs:** `@actions/core` + `@octokit/rest` · **Zero runtime npm dependencies.**
+> **Recommended runner:** `ubuntu-slim` (GitHub's cheaper, lightweight 1-vCPU container runner — `owners_check` typically finishes in under 10 seconds).
+
+---
+
+## Quick Start (Monorepo in an Organization with Teams)
+
+### 1. Add `OWNERS` files across your monorepo
+
+```text
+# OWNERS (repo root — inherited by default)
+@acme/platform
+
+# services/payments/OWNERS (exclusive to payments team)
+set noparent
+@acme/payments
+
+# packages/ui/OWNERS (adds frontend team alongside @acme/platform)
+@acme/frontend
+```
+
+### 2. Add `.github/workflows/owners-check.yml`
+
+```yaml
+name: Owners Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  owners:
+    runs-on: ubuntu-slim # Cheaper, lightweight container runner
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ludocrata/owners_check@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # Required only when using @org/team entries (GitHub App token or fine-grained PAT)
+          org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
+```
+
+*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone.)*
 
 ---
 
 ## Key Features
 
-- **Distributed `OWNERS` files:** Place an `OWNERS` file in any directory; by default it covers all files in that directory and its subdirectories.
+- **Best for monorepos:** Place an `OWNERS` file in any service or package directory; by default it covers all files in that directory and its subdirectories—no monolithic `CODEOWNERS` merge conflicts.
+- **No annoying `CODEOWNERS` notification spam:** Verifies approvals without auto-requesting reviews or pinging whole teams on every PR open/update.
+- **Cheap and fast on `ubuntu-slim`:** Single-file `esbuild` bundle on Node 24 runs cleanly on GitHub's lower-cost `ubuntu-slim` runner.
 - **Hierarchical aggregation:** Child directories inherit and aggregate owners from parent directories unless explicitly disabled.
 - **Cross-folder reuse (`include`):** Copy ownership rules from another directory using relative or repository-root paths, with automatic circular dependency detection.
 - **Users, teams, and bots:** Grant ownership to GitHub users (`@alice`), organization teams (`@org/team-slug`), and bots (`dependabot[bot]`).
@@ -85,7 +138,7 @@ permissions:
 
 jobs:
   owners:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast PR checks
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -142,7 +195,7 @@ permissions:
 
 jobs:
   validate-owners:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast repository audits
     steps:
       - uses: actions/checkout@v7
 
