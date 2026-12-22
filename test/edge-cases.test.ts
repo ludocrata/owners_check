@@ -199,13 +199,75 @@ describe('evaluator modes and markdown formatting', () => {
       { file: 'a/OWNERS', line: 1, code: 'INVALID_SYNTAX', message: 'Bad line' },
     ]);
     assert.match(failureMd, new RegExp(COMMENT_MARKER));
-    assert.match(failureMd, /OWNERS` Validation Errors/);
-    assert.match(failureMd, /Files Without `OWNERS` Coverage/);
-    assert.match(failureMd, /Missing Owner Approvals \(per-directory mode\)/);
+    assert.doesNotMatch(failureMd, /OWNERS Check Failed/);
+    assert.match(failureMd, /### `OWNERS` errors/);
+    assert.match(failureMd, /### Uncovered files/);
+    assert.match(failureMd, /### Missing approvals/);
+    // Only 1 approval needed -> Approvals column is omitted; multiple files collapse into <details>
+    assert.doesNotMatch(failureMd, /\| Approvals \|/);
+    assert.match(failureMd, /<details><summary>2 files<\/summary>/);
 
     const successMd = formatSuccessMarkdown('per-directory', 4);
     assert.match(successMd, /OWNERS Check Passed/);
     assert.match(successMd, /4 changed file/);
+  });
+
+  it('collapses files and drops redundant superset owner rows in simple mode, showing Approvals only when > 1', () => {
+    const store = new MemoryOwnersStore({
+      OWNERS: '@alice\n@bob\n',
+      'strict/OWNERS': 'set noparent\n@alice\n',
+      'other/OWNERS': 'set noparent\n@carol\n',
+    });
+    const resolver = new OwnersResolver(store);
+    const ownerships = ['README.md', 'strict/a.ts', 'strict/b.ts', 'other/c.ts'].map(
+      (f) => resolver.resolveFileOwnership(f).ownership,
+    );
+
+    const singleEval = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    const singleMd = formatFailureMarkdown(singleEval, []);
+    assert.doesNotMatch(singleMd, /OWNERS Check Failed/);
+    assert.doesNotMatch(singleMd, /\| Approvals \|/);
+    // {@alice} is a subset of {@alice, @bob} -> README.md row is redundant and dropped
+    assert.doesNotMatch(singleMd, /README\.md/);
+    assert.doesNotMatch(singleMd, /`@bob`/);
+    // strict/a.ts and strict/b.ts collapse into a single row with <details>
+    assert.match(singleMd, /\| `@alice` \| <details><summary>2 files<\/summary>/);
+    // Incomparable {@carol} row stays intact with single-file format
+    assert.match(singleMd, /\| `@carol` \| `other\/c\.ts` \|/);
+
+    // When minApprovals > 1, Approvals column is shown for both simple and per-directory modes
+    const multiEval = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 2,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(multiEval, []), /\| Approvals \|/);
+
+    const multiPerDir = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'per-directory',
+        minApprovals: 2,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(multiPerDir, []), /\| Scope \| Approvals \|/);
   });
 });
 
