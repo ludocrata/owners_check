@@ -33,7 +33,7 @@
     "@actions/core": "^3.0.1",
     "@biomejs/biome": "^2.6.11",
     "@octokit/rest": "^22.0.1",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^5.8.0"
   }
