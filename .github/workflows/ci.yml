@@ -33,10 +33,15 @@ jobs:
       - name: Lint and format check
         run: pnpm run lint
 
-      - name: Rebuild bundles and verify dist/ is up to date
+      - name: Rebuild bundles and verify dist/ matches committed files
         run: |
           pnpm run bundle
-          git diff --exit-code dist/
+          if [[ -n "$(git status --porcelain -- dist/)" ]]; then
+            echo "::error::Committed dist/ bundles do not match the rebuilt output. Run 'pnpm run bundle' and commit the changes."
+            git status --short -- dist/
+            git diff --stat -- dist/
+            exit 1
+          fi
 
       - name: Run built-in test suite with coverage gate
         run: pnpm run test:coverage
