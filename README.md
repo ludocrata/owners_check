@@ -27,6 +27,8 @@ set noparent
 
 ### 2. Add `.github/workflows/owners-check.yml`
 
+The easiest setup calls the bundled **reusable workflow**, which automatically runs on `ubuntu-slim`, sparse-checks out `**/OWNERS` from both the default branch (`.owners-default`) and the PR head (`.owners-pr`) into separate folders, verifies both checkouts point to the expected refs, and runs the action at the exact same version via GitHub's `$/` self-repository reference:
+
 ```yaml
 name: Owners Check
 
@@ -44,24 +46,13 @@ permissions:
 
 jobs:
   owners:
-    runs-on: ubuntu-slim # Cheaper, lightweight container runner
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Check out ONLY OWNERS files from the default branch (tamper-proof + tiny checkout)
-          ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: |
-            **/OWNERS
-          sparse-checkout-cone-mode: false
-
-      - uses: ludocrata/owners_check@v1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Required only when using @org/team entries (GitHub App token or fine-grained PAT)
-          org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
+    uses: ludocrata/owners_check/.github/workflows/reusable-owners-check.yml@v1
+    secrets:
+      # Required only when using @org/team entries (GitHub App token or fine-grained PAT)
+      org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
 ```
 
-*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone. Because the action is referenced by full path `ludocrata/owners_check@v1`, GitHub downloads the action bundle automatically—you only sparse-checkout your repo's `**/OWNERS` files.)*
+*(Repositories using only individual `@users` and `name[bot]` entries can omit `secrets:` and run with the default `GITHUB_TOKEN` alone. On GitHub Enterprise Server where `$/` is unavailable, or if you want custom steps, call `ludocrata/owners_check@v1` directly as shown under [Usage](#usage).)*
 
 ---
 

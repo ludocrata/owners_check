@@ -1,0 +1,124 @@
+name: Reusable OWNERS Check
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Verification mode: "simple", "per-directory", or "validate-only".'
+        type: string
+        default: 'simple'
+      min-approvals:
+        description: 'Minimum number of distinct owner approvals required per file/scope.'
+        type: string
+        default: '1'
+      author-counts-as-owner:
+        description: 'Whether a PR author listed as an owner counts toward approval for files they own.'
+        type: boolean
+        default: false
+      require-owners-for-all-files:
+        description: 'Fail if a modified file has no governing OWNERS file.'
+        type: boolean
+        default: false
+      validate-owners-on-change:
+        description: 'Validate syntax, circular includes, and repository access when a PR modifies OWNERS files.'
+        type: boolean
+        default: true
+      comment-on-failure:
+        description: 'Post or update a PR comment explaining missing approvals or OWNERS errors.'
+        type: boolean
+        default: true
+      merge-group-behavior:
+        description: 'Behavior on merge_group events: "noop" or "enforce".'
+        type: string
+        default: 'noop'
+      owners-filename:
+        description: 'Filename to treat as an owners file.'
+        type: string
+        default: 'OWNERS'
+      runs-on:
+        description: 'Runner label to execute the check on.'
+        type: string
+        default: 'ubuntu-slim'
+    secrets:
+      org-token:
+        description: 'Optional GitHub App token or fine-grained PAT for @org/team checks.'
+        required: false
+    outputs:
+      approved:
+        description: '"true" if all ownership and validation requirements passed, otherwise "false".'
+        value: ${{ jobs.owners-check.outputs.approved }}
+      missing-approvals:
+        description: 'JSON array describing files missing owner approvals.'
+        value: ${{ jobs.owners-check.outputs.missing-approvals }}
+
+jobs:
+  owners-check:
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+      missing-approvals: ${{ steps.check.outputs.missing-approvals }}
+    steps:
+      - name: Sparse checkout default-branch OWNERS files
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .owners-default
+          sparse-checkout: |
+            **/${{ inputs.owners-filename }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify default-branch OWNERS checkout
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OWNERS_FILENAME: ${{ inputs.owners-filename }}
+        run: |
+          checked_out_branch="$(git -C .owners-default rev-parse --abbrev-ref HEAD)"
+          if [[ "$checked_out_branch" != "$DEFAULT_BRANCH" ]]; then
+            echo "::error::Expected default branch '$DEFAULT_BRANCH' in .owners-default, got '$checked_out_branch'."
+            exit 1
+          fi
+          count="$(find .owners-default -name "$OWNERS_FILENAME" -not -path '*/.git/*' | wc -l | tr -d ' ')"
+          echo "Verified default-branch checkout ('$checked_out_branch'): $count $OWNERS_FILENAME file(s)."
+
+      - name: Sparse checkout PR-head OWNERS files
+        if: ${{ inputs.validate-owners-on-change && github.event.pull_request.head.sha != '' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: .owners-pr
+          sparse-checkout: |
+            **/${{ inputs.owners-filename }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify PR-head OWNERS checkout
+        if: ${{ inputs.validate-owners-on-change && github.event.pull_request.head.sha != '' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          actual_sha="$(git -C .owners-pr rev-parse HEAD)"
+          if [[ "$actual_sha" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Expected PR head SHA '$EXPECTED_SHA' in .owners-pr, got '$actual_sha'."
+            exit 1
+          fi
+          echo "Verified PR-head checkout: $actual_sha"
+
+      - name: Verify OWNERS approvals and modified OWNERS files
+        id: check
+        uses: $/.
+        with:
+          token: ${{ github.token }}
+          org-token: ${{ secrets.org-token }}
+          mode: ${{ inputs.mode }}
+          min-approvals: ${{ inputs.min-approvals }}
+          author-counts-as-owner: ${{ inputs.author-counts-as-owner }}
+          require-owners-for-all-files: ${{ inputs.require-owners-for-all-files }}
+          validate-owners-on-change: ${{ inputs.validate-owners-on-change }}
+          comment-on-failure: ${{ inputs.comment-on-failure }}
+          merge-group-behavior: ${{ inputs.merge-group-behavior }}
+          owners-filename: ${{ inputs.owners-filename }}
+          owners-path: .owners-default
+          pr-owners-path: ${{ inputs.validate-owners-on-change && github.event.pull_request.head.sha != '' && '.owners-pr' || '' }}
