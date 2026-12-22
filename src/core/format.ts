@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { EvaluationResult, OwnerEntry, OwnersIssue, UnapprovedFile } from './types.ts';
 
 export const COMMENT_MARKER = '<!-- owners-check-report -->';
@@ -14,7 +15,35 @@ function formatOwnerList(owners: readonly OwnerEntry[]): string {
   return owners.map((o) => `\`${o.raw}\``).join(', ');
 }
 
-function formatFilesCell(files: readonly string[]): string {
+function commonFolder(files: readonly string[]): string | null {
+  let prefix: string[] | null = null;
+  for (const file of files) {
+    const dir = path.posix.dirname(file);
+    if (dir === '.' || dir === '') {
+      return null;
+    }
+    const parts = dir.split('/');
+    if (prefix === null) {
+      prefix = parts;
+    } else {
+      let i = 0;
+      while (i < prefix.length && i < parts.length && prefix[i] === parts[i]) {
+        i++;
+      }
+      prefix = prefix.slice(0, i);
+      if (prefix.length === 0) {
+        return null;
+      }
+    }
+  }
+  return prefix && prefix.length > 0 ? prefix.join('/') : null;
+}
+
+function formatFilesCell(files: readonly string[], otherRowFiles: readonly string[]): string {
+  const folder = commonFolder(files);
+  if (folder && !otherRowFiles.some((f) => f.startsWith(`${folder}/`))) {
+    return `\`${folder}/\``;
+  }
   if (files.length === 1) {
     return `\`${files[0]}\``;
   }
@@ -91,7 +120,8 @@ export function formatFailureMarkdown(
   }
 
   if (evaluation.mode === 'per-directory' && evaluation.unapprovedScopes.length > 0) {
-    const showApprovals = evaluation.unapprovedScopes.some((s) => s.requiredApprovals > 1);
+    const scopes = evaluation.unapprovedScopes;
+    const showApprovals = scopes.some((s) => s.requiredApprovals > 1);
     lines.push('### Missing approvals', '');
     if (showApprovals) {
       lines.push('| Scope | Approvals | Eligible Owners | Files |');
@@ -100,9 +130,12 @@ export function formatFailureMarkdown(
       lines.push('| Scope | Eligible Owners | Files |');
       lines.push('| :--- | :--- | :--- |');
     }
-    for (const scope of evaluation.unapprovedScopes) {
+    for (let i = 0; i < scopes.length; i++) {
+      const scope = scopes[i];
+      if (!scope) continue;
+      const otherFiles = scopes.flatMap((s, idx) => (idx === i ? [] : s.files));
       const owners = formatOwnerList(scope.eligibleOwners);
-      const files = formatFilesCell(scope.files);
+      const files = formatFilesCell(scope.files, otherFiles);
       lines.push(
         showApprovals
           ? `| \`${scope.ownersFile}\` | ${scope.currentApprovals}/${scope.requiredApprovals} | ${owners} | ${files} |`
@@ -121,9 +154,12 @@ export function formatFailureMarkdown(
       lines.push('| Eligible Owners | Files |');
       lines.push('| :--- | :--- |');
     }
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      const otherFiles = rows.flatMap((r, idx) => (idx === i ? [] : r.files));
       const owners = formatOwnerList(row.eligibleOwners);
-      const files = formatFilesCell(row.files);
+      const files = formatFilesCell(row.files, otherFiles);
       lines.push(
         showApprovals
           ? `| ${owners} | ${row.currentApprovals}/${row.requiredApprovals} | ${files} |`

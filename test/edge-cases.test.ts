@@ -239,10 +239,48 @@ describe('evaluator modes and markdown formatting', () => {
     // {@alice} is a subset of {@alice, @bob} -> README.md row is redundant and dropped
     assert.doesNotMatch(singleMd, /README\.md/);
     assert.doesNotMatch(singleMd, /`@bob`/);
-    // strict/a.ts and strict/b.ts collapse into a single row with <details>
-    assert.match(singleMd, /\| `@alice` \| <details><summary>2 files<\/summary>/);
-    // Incomparable {@carol} row stays intact with single-file format
-    assert.match(singleMd, /\| `@carol` \| `other\/c\.ts` \|/);
+    // strict/a.ts and strict/b.ts share unique folder strict/ -> collapses to `strict/`
+    assert.match(singleMd, /\| `@alice` \| `strict\/` \|/);
+    // other/c.ts is exclusively under other/ -> collapses to `other/`
+    assert.match(singleMd, /\| `@carol` \| `other\/` \|/);
+
+    // When another row also contains files under the same folder, keep the parent row expanded
+    const nestedStore = new MemoryOwnersStore({
+      'svc/OWNERS': '@alice\n',
+      'svc/sub/OWNERS': 'set noparent\n@bob\n',
+    });
+    const nestedResolver = new OwnersResolver(nestedStore);
+    const nestedOwnerships = ['svc/a.ts', 'svc/b.ts', 'svc/sub/c.ts'].map(
+      (f) => nestedResolver.resolveFileOwnership(f).ownership,
+    );
+    const nestedEval = evaluateApprovals(
+      nestedOwnerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    const nestedMd = formatFailureMarkdown(nestedEval, []);
+    // svc/ is shared with svc/sub/c.ts -> falls back to <details>
+    assert.match(nestedMd, /\| `@alice` \| <details><summary>2 files<\/summary>/);
+    // svc/sub/ is unique to @bob -> collapses to `svc/sub/`
+    assert.match(nestedMd, /\| `@bob` \| `svc\/sub\/` \|/);
+
+    // Root-level file cannot collapse to a folder
+    const rootEval = evaluateApprovals(
+      [resolver.resolveFileOwnership('README.md').ownership],
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(rootEval, []), /\| `@alice`, `@bob` \| `README\.md` \|/);
 
     // When minApprovals > 1, Approvals column is shown for both simple and per-directory modes
     const multiEval = evaluateApprovals(
