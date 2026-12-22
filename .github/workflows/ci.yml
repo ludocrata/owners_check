@@ -30,13 +30,13 @@ jobs:
       - name: Lint and format check
         run: npm run lint
 
-      - name: Run built-in test suite
-        run: npm test
-
       - name: Rebuild bundles and verify dist/ is up to date
         run: |
           npm run bundle
           git diff --exit-code dist/
+
+      - name: Run built-in test suite with coverage gate
+        run: npm run test:coverage
 
       - name: Smoke test bundled pre-commit CLI
         run: node dist/pre-commit.cjs --all

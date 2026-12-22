@@ -126,7 +126,7 @@ export function parseOwnersContent(
   const seenOwners = new Set<string>();
 
   let noParent = false;
-  const lines = content.split(/\r?\n/);
+  const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
