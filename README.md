@@ -43,6 +43,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  statuses: write # Deduplicates pull_request & pull_request_review into one "owners-check" status
 
 jobs:
   owners:
@@ -51,6 +52,8 @@ jobs:
       # Required only when using @org/team entries (GitHub App token or fine-grained PAT)
       org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
 ```
+
+In your repository's **Branch Protection / Rulesets**, require the single **`owners-check`** status check. Because commit statuses are keyed by `(head_sha, context)`, approving a PR overwrites `owners-check` in place (`failure` → `success`) with no duplicate `(pull_request)` vs `(pull_request_review)` checks.
 
 *(Repositories using only individual `@users` and `name[bot]` entries can omit `secrets:` and run with the default `GITHUB_TOKEN` alone. On GitHub Enterprise Server where `$/` is unavailable, or if you want custom steps, call `ludocrata/owners_check@v1` directly as shown under [Usage](#usage).)*
 
@@ -171,6 +174,7 @@ jobs:
 | `owners-filename` | `OWNERS` | Custom filename if you prefer a different name. |
 | `owners-path` | `.` | Path (relative to workspace) containing the sparse checkout of authoritative default-branch `OWNERS` files. |
 | `pr-owners-path` | `""` | Optional path containing a checkout of PR-head `OWNERS` files (skips fetching modified `OWNERS` files via API). |
+| `status-context` | `""` *(or `owners-check` in reusable workflow)* | Commit status context published on the PR/`merge_group` head SHA to deduplicate `pull_request` and `pull_request_review` checks into one required check (requires `statuses: write`; falls back to failing the job if unavailable). |
 
 #### Outputs
 
@@ -264,6 +268,7 @@ The hook is declared in `.pre-commit-hooks.yaml` using `language: node`, running
 | Read PR changed files & reviews | `pull-requests: read` | Yes |
 | Workflow log errors (`::error::`) & Job Summary | *(none)* | Yes |
 | Post / update PR failure comment | `pull-requests: write` | Yes *(skip if `comment-on-failure: false`)* |
+| Publish single deduplicated commit status (`status-context`) | `statuses: write` | Yes *(falls back to job failure on forks)* |
 | Validate user collaborator access (`GET /repos/{owner}/{repo}/collaborators/{user}/permission`) | `metadata: read` *(implicit)* | Yes (same repository) |
 | Validate bot account existence (`GET /users/{bot}[bot]`) | *(none)* | Yes |
 

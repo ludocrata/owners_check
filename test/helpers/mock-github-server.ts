@@ -14,6 +14,14 @@ export interface MockComment {
   body: string;
 }
 
+export interface MockCommitStatus {
+  readonly sha: string;
+  readonly state: string;
+  readonly context: string;
+  readonly description?: string;
+  readonly target_url?: string;
+}
+
 export interface MockGitHubState {
   contentsByRef: Record<string, Record<string, string>>;
   contentStatus?: number;
@@ -24,6 +32,8 @@ export interface MockGitHubState {
   commitPrs: Record<string, number[]>;
   comments: Record<number, MockComment[]>;
   commentWriteStatus?: number;
+  commitStatuses: MockCommitStatus[];
+  commitStatusWriteStatus?: number;
   userPermissions: Record<string, { status: number; permission?: string }>;
   users: Record<string, { status: number; type?: string }>;
   teamRepoPermissions: Record<
@@ -100,6 +110,10 @@ export async function startMockGitHubServer(
     comments: { ...(initial.comments ?? {}) },
     ...(initial.commentWriteStatus !== undefined
       ? { commentWriteStatus: initial.commentWriteStatus }
+      : {}),
+    commitStatuses: [...(initial.commitStatuses ?? [])],
+    ...(initial.commitStatusWriteStatus !== undefined
+      ? { commitStatusWriteStatus: initial.commitStatusWriteStatus }
       : {}),
     userPermissions: { ...(initial.userPermissions ?? {}) },
     users: { ...(initial.users ?? {}) },
@@ -254,6 +268,26 @@ export async function startMockGitHubServer(
         }
       }
       sendJson(res, 404, { message: 'Comment not found' });
+      return;
+    }
+
+    // POST /repos/:owner/:repo/statuses/:sha
+    const statusMatch = /^\/repos\/[^/]+\/[^/]+\/statuses\/([^/]+)$/.exec(pathname);
+    if (method === 'POST' && statusMatch?.[1]) {
+      if (state.commitStatusWriteStatus && state.commitStatusWriteStatus >= 400) {
+        sendJson(res, state.commitStatusWriteStatus, { message: 'Resource not accessible' });
+        return;
+      }
+      const bodyObj = (parsedBody ?? {}) as Record<string, unknown>;
+      const record: MockCommitStatus = {
+        sha: statusMatch[1],
+        state: String(bodyObj.state ?? ''),
+        context: String(bodyObj.context ?? ''),
+        ...(typeof bodyObj.description === 'string' ? { description: bodyObj.description } : {}),
+        ...(typeof bodyObj.target_url === 'string' ? { target_url: bodyObj.target_url } : {}),
+      };
+      state.commitStatuses.push(record);
+      sendJson(res, 201, record);
       return;
     }
 

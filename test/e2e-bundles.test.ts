@@ -279,6 +279,18 @@ describe('end-to-end bundled dist/*.cjs execution', () => {
     assert.equal(activeServer.state.comments[3]?.length, 1);
     assert.match(activeServer.state.comments[3]?.[0]?.body ?? '', /OWNERS check passed/i);
     assert.match(fs.readFileSync(summaryFile, 'utf8'), /OWNERS check passed/i);
+
+    // With status-context set, unapproved PR publishes commit status failure and exits 0
+    activeServer.state.prReviews[3] = [];
+    const statusRun = await runProcess(
+      process.execPath,
+      [path.join(REPO_ROOT, 'dist', 'pr-check.cjs')],
+      { ...baseEnv, 'INPUT_STATUS-CONTEXT': 'owners-check' },
+    );
+    assert.equal(statusRun.status, 0, statusRun.stdout + statusRun.stderr);
+    assert.equal(activeServer.state.commitStatuses.at(-1)?.context, 'owners-check');
+    assert.equal(activeServer.state.commitStatuses.at(-1)?.state, 'failure');
+    assert.equal(activeServer.state.commitStatuses.at(-1)?.sha, 'prhead3');
   });
 
   it('rejects invalid inputs cleanly in dist/pr-check.cjs', async () => {

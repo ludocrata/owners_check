@@ -9,7 +9,7 @@ import { runValidateAll } from '../src/actions/validate-all-runner.ts';
 import { parseGitHubRepoFromRemoteUrl, runPreCommitCli } from '../src/cli/pre-commit-runner.ts';
 import { COMMENT_MARKER } from '../src/core/format.ts';
 import { MemoryOwnersStore } from '../src/core/resolver.ts';
-import type { AccessCheckResult, GitHubClient } from '../src/github/client.ts';
+import type { AccessCheckResult, CommitStatusInput, GitHubClient } from '../src/github/client.ts';
 import type { ActionContext } from '../src/github/context.ts';
 
 function createMockLogger(): ActionLogger & {
@@ -86,15 +86,19 @@ function createMockClient(overrides: {
   teamAccess?: Record<string, AccessCheckResult>;
   teamMembers?: Record<string, string[]>;
   commentWarning?: string;
+  statusWarning?: string;
 }): GitHubClient & {
   comments: Array<{ prNumber: number; body: string; onlyIfExisting: boolean }>;
+  statuses: CommitStatusInput[];
 } {
   const comments: Array<{ prNumber: number; body: string; onlyIfExisting: boolean }> = [];
+  const statuses: CommitStatusInput[] = [];
   const hasOrgToken = overrides.hasOrgToken ?? false;
 
   return {
     hasOrgToken,
     comments,
+    statuses,
     async getFileContentAtRef(filePath, ref) {
       return overrides.filesByRef?.[ref]?.[filePath] ?? null;
     },
@@ -121,6 +125,13 @@ function createMockClient(overrides: {
         return { updated: false, warning: overrides.commentWarning };
       }
       return { updated: !onlyIfExisting };
+    },
+    async createCommitStatus(input) {
+      statuses.push(input);
+      if (overrides.statusWarning) {
+        return { ok: false, warning: overrides.statusWarning };
+      }
+      return { ok: true };
     },
     async checkUserRepoAccess(username) {
       return (
@@ -491,6 +502,73 @@ describe('PR check action runner', () => {
     assert.equal(result.passed, false);
     assert.equal(logger.errors[0]?.file, 'new-svc/OWNERS');
     assert.equal(logger.errors[0]?.startLine, 2);
+  });
+
+  it('publishes deduplicated commit status without failing job, and falls back to setFailed on 403', async () => {
+    const store = new MemoryOwnersStore({ OWNERS: '@alice\n' });
+    const context: ActionContext = {
+      owner: 'ludocrata',
+      repo: 'owners_check',
+      eventName: 'pull_request',
+      ref: 'refs/pull/88/merge',
+      sha: 'merge88',
+      apiUrl: 'https://api.github.com',
+      runUrl: 'https://github.com/ludocrata/owners_check/actions/runs/55',
+      payload: { pull_request: { number: 88, user: { login: 'dev' }, head: { sha: 'head88' } } },
+    };
+
+    // Unapproved pull_request publishes failure status on head88 and keeps job green
+    const client = createMockClient({ prFiles: { 88: ['app.ts'] }, prApprovers: { 88: [] } });
+    const logger = createMockLogger();
+    const res1 = await runPrCheck(
+      context,
+      store,
+      store,
+      client,
+      { ...DEFAULT_CONFIG, statusContext: 'owners-check' },
+      logger,
+    );
+    assert.equal(res1.passed, false);
+    assert.equal(logger.failedMessage, undefined);
+    assert.equal(client.statuses[0]?.sha, 'head88');
+    assert.equal(client.statuses[0]?.context, 'owners-check');
+    assert.equal(client.statuses[0]?.state, 'failure');
+
+    // Subsequent pull_request_review approval overwrites same (head88, owners-check) to success
+    const approvedClient = createMockClient({
+      prFiles: { 88: ['app.ts'] },
+      prApprovers: { 88: ['alice'] },
+    });
+    const approvedLogger = createMockLogger();
+    const res2 = await runPrCheck(
+      { ...context, eventName: 'pull_request_review' },
+      store,
+      store,
+      approvedClient,
+      { ...DEFAULT_CONFIG, statusContext: 'owners-check' },
+      approvedLogger,
+    );
+    assert.equal(res2.passed, true);
+    assert.equal(approvedClient.statuses[0]?.sha, 'head88');
+    assert.equal(approvedClient.statuses[0]?.state, 'success');
+
+    // Public fork 403 on commit status logs warning AND falls back to setFailed
+    const forkClient = createMockClient({
+      prFiles: { 88: ['app.ts'] },
+      prApprovers: { 88: [] },
+      statusWarning: 'HTTP 403 statuses: write unavailable',
+    });
+    const forkLogger = createMockLogger();
+    await runPrCheck(
+      context,
+      store,
+      store,
+      forkClient,
+      { ...DEFAULT_CONFIG, statusContext: 'owners-check' },
+      forkLogger,
+    );
+    assert.ok(forkLogger.warnings.some((w) => w.includes('HTTP 403')));
+    assert.ok(forkLogger.failedMessage);
   });
 });
 
