@@ -1,47 +1,19 @@
+import path from 'node:path';
 import * as core from '@actions/core';
 import { DiskOwnersStore } from '../core/resolver.ts';
 import type { MergeGroupBehavior, VerificationMode } from '../core/types.ts';
 import { OctokitGitHubClient } from '../github/client.ts';
 import { loadActionContext } from '../github/context.ts';
-import { type ActionLogger, type PrCheckConfig, runPrCheck } from './pr-check-runner.ts';
+import { createCoreLogger } from './logger.ts';
+import { type PrCheckConfig, runPrCheck } from './pr-check-runner.ts';
 
-function parseMode(raw: string): VerificationMode {
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === 'simple' || normalized === 'per-directory' || normalized === 'validate-only') {
+function parseChoice<T extends string>(name: string, raw: string, allowed: readonly T[]): T {
+  const normalized = raw.trim().toLowerCase() as T;
+  if (allowed.includes(normalized)) {
     return normalized;
   }
-  throw new Error(
-    `Invalid "mode" input "${raw}". Expected "simple", "per-directory", or "validate-only".`,
-  );
-}
-
-function parseMergeGroupBehavior(raw: string): MergeGroupBehavior {
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === 'noop' || normalized === 'enforce') {
-    return normalized;
-  }
-  throw new Error(`Invalid "merge-group-behavior" input "${raw}". Expected "noop" or "enforce".`);
-}
-
-function createCoreLogger(): ActionLogger {
-  return {
-    info: (message) => core.info(message),
-    warning: (message) => core.warning(message),
-    error: (message, properties) => {
-      if (properties) {
-        core.error(message, properties);
-      } else {
-        core.error(message);
-      }
-    },
-    setOutput: (name, value) => core.setOutput(name, value),
-    setFailed: (message) => core.setFailed(message),
-    writeSummary: async (markdown) => {
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        await core.summary.addRaw(markdown, true).write();
-      }
-    },
-  };
+  const list = allowed.map((v) => `"${v}"`).join(', ');
+  throw new Error(`Invalid "${name}" input "${raw}". Expected one of: ${list}.`);
 }
 
 async function main(): Promise<void> {
@@ -55,19 +27,34 @@ async function main(): Promise<void> {
     }
 
     const config: PrCheckConfig = {
-      mode: parseMode(core.getInput('mode') || 'simple'),
+      mode: parseChoice<VerificationMode>('mode', core.getInput('mode') || 'simple', [
+        'simple',
+        'per-directory',
+        'validate-only',
+      ]),
       minApprovals,
       authorCountsAsOwner: core.getBooleanInput('author-counts-as-owner'),
       requireOwnersForAllFiles: core.getBooleanInput('require-owners-for-all-files'),
       validateOwnersOnChange: core.getBooleanInput('validate-owners-on-change'),
       commentOnFailure: core.getBooleanInput('comment-on-failure'),
-      mergeGroupBehavior: parseMergeGroupBehavior(core.getInput('merge-group-behavior') || 'noop'),
+      mergeGroupBehavior: parseChoice<MergeGroupBehavior>(
+        'merge-group-behavior',
+        core.getInput('merge-group-behavior') || 'noop',
+        ['noop', 'enforce'],
+      ),
       ownersFilename: core.getInput('owners-filename') || 'OWNERS',
     };
 
     const context = loadActionContext();
-    const repoRoot = process.env.GITHUB_WORKSPACE || process.cwd();
-    const prHeadStore = new DiskOwnersStore(repoRoot, config.ownersFilename);
+    const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+    const ownersPath = path.resolve(workspace, core.getInput('owners-path') || '.');
+    const prOwnersPathInput = core.getInput('pr-owners-path').trim();
+
+    const defaultBranchStore = new DiskOwnersStore(ownersPath, config.ownersFilename);
+    const prHeadStore = prOwnersPathInput
+      ? new DiskOwnersStore(path.resolve(workspace, prOwnersPathInput), config.ownersFilename)
+      : undefined;
+
     const client = new OctokitGitHubClient({
       owner: context.owner,
       repo: context.repo,
@@ -77,16 +64,8 @@ async function main(): Promise<void> {
     });
 
     const logger = createCoreLogger();
-    const ownersRef =
-      core.getInput('owners-ref').trim() ||
-      context.payload.repository?.default_branch ||
-      (await client.getDefaultBranch());
-    const defaultBranchStore = await client.loadOwnersStoreFromRef(
-      ownersRef,
-      config.ownersFilename,
-    );
     logger.info(
-      `Loaded ${defaultBranchStore.listOwnersFiles().length} ${config.ownersFilename} file(s) from "${ownersRef}" for ownership enforcement.`,
+      `Loaded ${defaultBranchStore.listOwnersFiles().length} ${config.ownersFilename} file(s) from "${ownersPath}".`,
     );
 
     await runPrCheck(context, defaultBranchStore, prHeadStore, client, config, logger);

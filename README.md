@@ -1,21 +1,71 @@
 # owners_check
 
-A lightweight, hierarchical replacement for GitHub's `CODEOWNERS`, built as a modern TypeScript GitHub Action suite with a companion `pre-commit` hook.
+A lightweight, hierarchical replacement for GitHub's `CODEOWNERS` — **built especially for monorepos**, without the noisy auto-review notification spam.
 
-Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside the directories they govern. Ownership flows naturally down the directory tree, supports explicit opt-out and cross-folder reuse, detects circular references, validates repository access for users, teams, and bots, and runs with least-privilege permissions.
+Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside each service, package, or directory they govern. Unlike native `CODEOWNERS`—which automatically requests reviews and floods entire teams with notifications on every PR—`owners_check` stays silent while PRs are in progress and only verifies that an eligible owner has approved.
 
 > **Runtime:** Node.js 24 (`using: 'node24'`) · **SDKs:** `@actions/core` + `@octokit/rest` · **Zero runtime npm dependencies.**
+> **Recommended setup:** Run on `ubuntu-slim` (cheaper 1-vCPU container runner) with a **sparse checkout of `**/OWNERS` from the default branch**—zero tree/blob API calls and tiny checkouts even on massive monorepos.
+
+---
+
+## Quick Start (Monorepo in an Organization with Teams)
+
+### 1. Add `OWNERS` files across your monorepo
+
+```text
+# OWNERS (repo root — inherited by default)
+@acme/platform
+
+# services/payments/OWNERS (exclusive to payments team)
+set noparent
+@acme/payments
+
+# packages/ui/OWNERS (adds frontend team alongside @acme/platform)
+@acme/frontend
+```
+
+### 2. Add `.github/workflows/owners-check.yml`
+
+The easiest setup calls the bundled **reusable workflow**, which automatically runs on `ubuntu-slim`, sparse-checks out `**/OWNERS` from both the default branch (`.owners-default`) and the PR head (`.owners-pr`) into separate folders, verifies both checkouts point to the expected refs, and runs the action at the exact same version via GitHub's `$/` self-repository reference:
+
+```yaml
+name: Owners Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  owners:
+    uses: ludocrata/owners_check/.github/workflows/reusable-owners-check.yml@v1
+    secrets:
+      # Required only when using @org/team entries (GitHub App token or fine-grained PAT)
+      org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
+```
+
+*(Repositories using only individual `@users` and `name[bot]` entries can omit `secrets:` and run with the default `GITHUB_TOKEN` alone. On GitHub Enterprise Server where `$/` is unavailable, or if you want custom steps, call `ludocrata/owners_check@v1` directly as shown under [Usage](#usage).)*
 
 ---
 
 ## Key Features
 
-- **Distributed `OWNERS` files:** Place an `OWNERS` file in any directory; by default it covers all files in that directory and its subdirectories.
+- **Best for monorepos:** Place an `OWNERS` file in any service or package directory; by default it covers all files in that directory and its subdirectories—no monolithic `CODEOWNERS` merge conflicts.
+- **No annoying `CODEOWNERS` notification spam:** Verifies approvals without auto-requesting reviews or pinging whole teams on every PR open/update.
+- **Cheap and fast on `ubuntu-slim` + sparse checkout:** Single-file `esbuild` bundle on Node 24 runs cleanly on GitHub's lower-cost `ubuntu-slim` runner, and sparse-checking out only `**/OWNERS` avoids downloading large monorepo trees.
 - **Hierarchical aggregation:** Child directories inherit and aggregate owners from parent directories unless explicitly disabled.
 - **Cross-folder reuse (`include`):** Copy ownership rules from another directory using relative or repository-root paths, with automatic circular dependency detection.
 - **Users, teams, and bots:** Grant ownership to GitHub users (`@alice`), organization teams (`@org/team-slug`), and bots (`dependabot[bot]`).
 - **Flexible enforcement modes:** Supports simple approval verification, stricter per-directory approval, author-as-owner options, and audit/validate-only mode.
-- **Default-branch enforcement (tamper-proof):** Approval requirements are always resolved from `OWNERS` files on the repository's **default branch** (not the PR branch), so a PR cannot edit `OWNERS` to approve itself. Meanwhile, `validate-owners-on-change` validates any newly created or modified `OWNERS` files from the PR head branch.
+- **Default-branch enforcement (tamper-proof, no bulk API calls):** Reads authoritative `OWNERS` files directly from a sparse checkout of the repository's **default branch** (`ref: ${{ github.event.repository.default_branch }}`), avoiding GitHub tree-truncation limits and bulk API calls while preventing PRs from editing `OWNERS` to approve themselves. When a PR edits an `OWNERS` file, `validate-owners-on-change` validates only the modified PR-head `OWNERS` file(s).
 - **Clear failure reporting:** Posts (and updates) a concise PR comment explaining which files lack approval and who can approve, plus workflow log error annotations (`::error::`) and a Job Summary.
 - **Merge Queue friendly:** Succeeds as a safe NOOP on `merge_group` events by default, with an opt-in mode to enforce checks on merge queues.
 - **Two actions in one repository:**
@@ -85,10 +135,15 @@ permissions:
 
 jobs:
   owners:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast PR checks
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - name: Sparse checkout default-branch OWNERS files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            **/OWNERS
+          sparse-checkout-cone-mode: false
 
       - name: Verify OWNERS approvals
         uses: ludocrata/owners_check@v1
@@ -114,7 +169,8 @@ jobs:
 | `comment-on-failure` | `true` | Posts/updates a PR comment detailing missing approvals or invalid `OWNERS` entries. Removes or updates the comment once passing. |
 | `merge-group-behavior` | `noop` | Behavior on `merge_group` events: `noop` (succeed immediately) or `enforce` (verify approvals for PRs in the merge group). |
 | `owners-filename` | `OWNERS` | Custom filename if you prefer a different name. |
-| `owners-ref` | `""` *(default branch)* | Git ref to read authoritative `OWNERS` files from for approval enforcement (automatically uses the repository's default branch). |
+| `owners-path` | `.` | Path (relative to workspace) containing the sparse checkout of authoritative default-branch `OWNERS` files. |
+| `pr-owners-path` | `""` | Optional path containing a checkout of PR-head `OWNERS` files (skips fetching modified `OWNERS` files via API). |
 
 #### Outputs
 
@@ -142,9 +198,14 @@ permissions:
 
 jobs:
   validate-owners:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast repository audits
     steps:
-      - uses: actions/checkout@v7
+      - name: Sparse checkout OWNERS files only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            **/OWNERS
+          sparse-checkout-cone-mode: false
 
       - name: Audit all OWNERS files
         uses: ludocrata/owners_check/validate@v1
@@ -267,17 +328,21 @@ owners_check/
 
 ## Development & Maintenance
 
-Once scaffolded, standard workflows will include:
+Standard development commands (managed with `pnpm` and `pnpm-lock.yaml`):
 
 ```bash
-npm install
-npm test            # Run unit & integration tests
-npm run typecheck   # Strict TypeScript check
-npm run lint        # Biome lint & format check
-npm run bundle      # Build minimal node24 dist/ bundles with esbuild
+pnpm install --frozen-lockfile
+pnpm test               # Run built-in node:test suite
+pnpm run test:coverage  # Run tests with coverage gate (>=90% lines, >=85% branches)
+pnpm run typecheck      # Strict TypeScript check
+pnpm run lint           # Biome lint & format check
+pnpm run bundle         # Build minimal node24 dist/ bundles with esbuild
+pnpm run check          # Run full verification pipeline
 ```
 
-Maintenance skills under `.agents/skills/` will standardize common tasks such as cutting tagged releases (`v1.x.y` + moving major tag `v1`), verifying committed `dist/` bundles match `src/`, and upgrading `@actions/*` and Node runtimes.
+All external GitHub Actions in `.github/workflows/` are pinned by commit SHA with trailing `# vX.Y.Z` semver comments and kept up to date via `.github/dependabot.yml` (alongside `pnpm-lock.yaml`).
+
+Maintenance skills under `.agents/skills/` standardize common tasks such as cutting tagged releases (`v1.x.y` + moving major tag `v1`), verifying committed `dist/` bundles match `src/`, and upgrading `@octokit/rest`, `@actions/core`, and Node runtimes.
 
 ---
 

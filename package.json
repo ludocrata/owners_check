@@ -19,6 +19,7 @@
   "engines": {
     "node": ">=24"
   },
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "bundle": "node scripts/build.mjs",
     "test": "node --test 'test/**/*.test.ts'",
@@ -26,7 +27,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check": "npm run typecheck && npm run lint && npm run bundle && npm run test:coverage"
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run bundle && pnpm run test:coverage"
   },
   "devDependencies": {
     "@actions/core": "^3.0.1",

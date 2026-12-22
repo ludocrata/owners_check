@@ -199,13 +199,114 @@ describe('evaluator modes and markdown formatting', () => {
       { file: 'a/OWNERS', line: 1, code: 'INVALID_SYNTAX', message: 'Bad line' },
     ]);
     assert.match(failureMd, new RegExp(COMMENT_MARKER));
-    assert.match(failureMd, /OWNERS` Validation Errors/);
-    assert.match(failureMd, /Files Without `OWNERS` Coverage/);
-    assert.match(failureMd, /Missing Owner Approvals \(per-directory mode\)/);
+    assert.doesNotMatch(failureMd, /OWNERS Check Failed/);
+    assert.match(failureMd, /> \[!CAUTION\]\n> \*\*`OWNERS` errors\*\*/);
+    assert.match(failureMd, /> \[!WARNING\]\n> \*\*Uncovered files\*\*/);
+    assert.match(failureMd, /> \[!WARNING\]\n> \*\*Missing approvals\*\*/);
+    // Only 1 approval needed -> Approvals column is omitted; multiple files collapse into <details>
+    assert.doesNotMatch(failureMd, /\| Approvals \|/);
+    assert.match(failureMd, /\| Scope \| Eligible Owners \| Path \|/);
+    assert.match(failureMd, /<details><summary>2 files<\/summary>/);
 
     const successMd = formatSuccessMarkdown('per-directory', 4);
-    assert.match(successMd, /OWNERS Check Passed/);
+    assert.match(successMd, /> \[!TIP\]\n> \*\*OWNERS check passed\*\*/);
     assert.match(successMd, /4 changed file/);
+  });
+
+  it('collapses files and drops redundant superset owner rows in simple mode, showing Approvals only when > 1', () => {
+    const store = new MemoryOwnersStore({
+      OWNERS: '@alice\n@bob\n',
+      'strict/OWNERS': 'set noparent\n@alice\n',
+      'other/OWNERS': 'set noparent\n@carol\n',
+    });
+    const resolver = new OwnersResolver(store);
+    const ownerships = ['README.md', 'strict/a.ts', 'strict/b.ts', 'other/c.ts'].map(
+      (f) => resolver.resolveFileOwnership(f).ownership,
+    );
+
+    const singleEval = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    const singleMd = formatFailureMarkdown(singleEval, []);
+    assert.doesNotMatch(singleMd, /OWNERS Check Failed/);
+    assert.doesNotMatch(singleMd, /\| Approvals \|/);
+    // {@alice} is a subset of {@alice, @bob} -> README.md row is redundant and dropped
+    assert.doesNotMatch(singleMd, /README\.md/);
+    assert.doesNotMatch(singleMd, /`@bob`/);
+    // strict/a.ts and strict/b.ts share unique folder strict/ -> collapses to `strict/`
+    assert.match(singleMd, /\| `@alice` \| `strict\/` \|/);
+    // other/c.ts is exclusively under other/ -> collapses to `other/`
+    assert.match(singleMd, /\| `@carol` \| `other\/` \|/);
+
+    // When another row also contains files under the same folder, keep the parent row expanded
+    const nestedStore = new MemoryOwnersStore({
+      'svc/OWNERS': '@alice\n',
+      'svc/sub/OWNERS': 'set noparent\n@bob\n',
+    });
+    const nestedResolver = new OwnersResolver(nestedStore);
+    const nestedOwnerships = ['svc/a.ts', 'svc/b.ts', 'svc/sub/c.ts'].map(
+      (f) => nestedResolver.resolveFileOwnership(f).ownership,
+    );
+    const nestedEval = evaluateApprovals(
+      nestedOwnerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    const nestedMd = formatFailureMarkdown(nestedEval, []);
+    // svc/ is shared with svc/sub/c.ts -> falls back to <details>
+    assert.match(nestedMd, /\| `@alice` \| <details><summary>2 files<\/summary>/);
+    // svc/sub/ is unique to @bob -> collapses to `svc/sub/`
+    assert.match(nestedMd, /\| `@bob` \| `svc\/sub\/` \|/);
+
+    // Root-level file cannot collapse to a folder
+    const rootEval = evaluateApprovals(
+      [resolver.resolveFileOwnership('README.md').ownership],
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 1,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(rootEval, []), /\| `@alice`, `@bob` \| `README\.md` \|/);
+
+    // When minApprovals > 1, Approvals column is shown for both simple and per-directory modes
+    const multiEval = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'simple',
+        minApprovals: 2,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(multiEval, []), /\| Approvals \|/);
+
+    const multiPerDir = evaluateApprovals(
+      ownerships,
+      { approvers: new Set(), teamMembers: new Map() },
+      {
+        mode: 'per-directory',
+        minApprovals: 2,
+        authorCountsAsOwner: false,
+        requireOwnersForAllFiles: false,
+      },
+    );
+    assert.match(formatFailureMarkdown(multiPerDir, []), /\| Scope \| Approvals \|/);
   });
 });
 

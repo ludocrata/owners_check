@@ -14,17 +14,10 @@ permissions:
 
 jobs:
   owners-check:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Verify OWNERS approvals
-        uses: ./
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          mode: simple
-          author-counts-as-owner: true
-          validate-owners-on-change: true
-          comment-on-failure: true
-          merge-group-behavior: noop
+    uses: $/.github/workflows/reusable-owners-check.yml
+    with:
+      mode: simple
+      author-counts-as-owner: true
+      validate-owners-on-change: true
+      comment-on-failure: true
+      merge-group-behavior: noop

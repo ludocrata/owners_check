@@ -12,6 +12,27 @@ export interface OwnersStore {
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules']);
 
+export function dedupeIssues(issues: readonly OwnersIssue[]): OwnersIssue[] {
+  const seen = new Set<string>();
+  const unique: OwnersIssue[] = [];
+  for (const issue of issues) {
+    const key = `${issue.file}:${issue.line}:${issue.code}:${issue.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(issue);
+    }
+  }
+  return unique;
+}
+
+function mergeUniqueOwners(target: Map<string, OwnerEntry>, owners: readonly OwnerEntry[]): void {
+  for (const owner of owners) {
+    if (!target.has(owner.normalized)) {
+      target.set(owner.normalized, owner);
+    }
+  }
+}
+
 export class DiskOwnersStore implements OwnersStore {
   readonly repoRoot: string;
   readonly ownersFilename: string;
@@ -22,9 +43,8 @@ export class DiskOwnersStore implements OwnersStore {
   }
 
   exists(repoRelativePath: string): boolean {
-    const full = path.join(this.repoRoot, repoRelativePath);
     try {
-      return fs.statSync(full).isFile();
+      return fs.statSync(path.join(this.repoRoot, repoRelativePath)).isFile();
     } catch {
       return false;
     }
@@ -38,13 +58,11 @@ export class DiskOwnersStore implements OwnersStore {
     const found: string[] = [];
     const walk = (relDir: string): void => {
       const fullDir = relDir === '' ? this.repoRoot : path.join(this.repoRoot, relDir);
-      const entries = fs.readdirSync(fullDir, { withFileTypes: true });
-      for (const entry of entries) {
+      for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
         if (entry.isDirectory()) {
-          if (IGNORED_DIRS.has(entry.name)) {
-            continue;
+          if (!IGNORED_DIRS.has(entry.name)) {
+            walk(relDir === '' ? entry.name : `${relDir}/${entry.name}`);
           }
-          walk(relDir === '' ? entry.name : `${relDir}/${entry.name}`);
         } else if (entry.isFile() && entry.name === this.ownersFilename) {
           found.push(joinRepoPath(relDir, entry.name));
         }
@@ -61,11 +79,9 @@ export class MemoryOwnersStore implements OwnersStore {
 
   constructor(files: Record<string, string>, ownersFilename = 'OWNERS') {
     this.ownersFilename = ownersFilename;
-    this.files = new Map();
-    for (const [k, v] of Object.entries(files)) {
-      const normalized = k.replaceAll('\\', '/').replace(/^\/+/, '');
-      this.files.set(normalized, v);
-    }
+    this.files = new Map(
+      Object.entries(files).map(([k, v]) => [k.replaceAll('\\', '/').replace(/^\/+/, ''), v]),
+    );
   }
 
   exists(repoRelativePath: string): boolean {
@@ -81,14 +97,57 @@ export class MemoryOwnersStore implements OwnersStore {
   }
 
   listOwnersFiles(): string[] {
-    const matches: string[] = [];
-    for (const filePath of this.files.keys()) {
-      const base = path.posix.basename(filePath);
-      if (base === this.ownersFilename) {
-        matches.push(filePath);
+    return [...this.files.keys()]
+      .filter((p) => path.posix.basename(p) === this.ownersFilename)
+      .sort();
+  }
+}
+
+/**
+ * Overlays in-memory file overrides (or `null` for deletions) on top of a base store.
+ */
+export class OverlayOwnersStore implements OwnersStore {
+  readonly ownersFilename: string;
+  private readonly base: OwnersStore;
+  private readonly overrides: ReadonlyMap<string, string | null>;
+
+  constructor(base: OwnersStore, overrides: ReadonlyMap<string, string | null>) {
+    this.base = base;
+    this.ownersFilename = base.ownersFilename;
+    this.overrides = overrides;
+  }
+
+  exists(repoRelativePath: string): boolean {
+    if (this.overrides.has(repoRelativePath)) {
+      return this.overrides.get(repoRelativePath) !== null;
+    }
+    return this.base.exists(repoRelativePath);
+  }
+
+  read(repoRelativePath: string): string {
+    if (this.overrides.has(repoRelativePath)) {
+      const value = this.overrides.get(repoRelativePath);
+      if (value === null || value === undefined) {
+        throw new Error(`File deleted in OverlayOwnersStore: ${repoRelativePath}`);
+      }
+      return value;
+    }
+    return this.base.read(repoRelativePath);
+  }
+
+  listOwnersFiles(): string[] {
+    const paths = new Set(this.base.listOwnersFiles());
+    for (const [filePath, content] of this.overrides) {
+      if (path.posix.basename(filePath) !== this.ownersFilename) {
+        continue;
+      }
+      if (content === null) {
+        paths.delete(filePath);
+      } else {
+        paths.add(filePath);
       }
     }
-    return matches.sort();
+    return [...paths].sort();
   }
 }
 
@@ -113,10 +172,6 @@ export class OwnersResolver {
     this.store = store;
   }
 
-  hasOwnersFile(dir: string): boolean {
-    return this.store.exists(joinRepoPath(dir, this.store.ownersFilename));
-  }
-
   getParsedFile(dir: string): ParsedOwnersFile | null {
     const normalizedDir = normalizeRepoDir(dir);
     const cached = this.parsedCache.get(normalizedDir);
@@ -139,8 +194,8 @@ export class OwnersResolver {
   }
 
   /**
-   * Resolves owners directly listed in `dir/OWNERS` plus transitive `include`
-   * directives (direct-only: does NOT walk parent directories of included folders).
+   * Resolves direct owners in `dir/OWNERS` plus transitive `include` directives
+   * (direct-only: ignores included folders' parent directories and `set noparent`).
    */
   resolveDirectOwners(dir: string): DirectResolutionResult | null {
     const normalizedDir = normalizeRepoDir(dir);
@@ -154,30 +209,23 @@ export class OwnersResolver {
       return null;
     }
 
-    const visiting: string[] = [];
-    const result = this.resolveDirectInternal(normalizedDir, visiting);
+    const result = this.resolveDirectInternal(parsed, []);
     this.directCache.set(normalizedDir, result);
     return result;
   }
 
-  private resolveDirectInternal(dir: string, visiting: string[]): DirectResolutionResult {
-    const parsed = this.getParsedFile(dir);
-    if (!parsed) {
-      throw new Error(`Expected OWNERS file in directory "${dir}"`);
-    }
-
+  private resolveDirectInternal(
+    parsed: ParsedOwnersFile,
+    visiting: string[],
+  ): DirectResolutionResult {
     const ownersByKey = new Map<string, OwnerEntry>();
-    for (const owner of parsed.owners) {
-      ownersByKey.set(owner.normalized, owner);
-    }
+    mergeUniqueOwners(ownersByKey, parsed.owners);
 
     const issues: OwnersIssue[] = [...parsed.issues];
-    visiting.push(dir);
+    visiting.push(parsed.dir);
 
     for (const inc of parsed.includes) {
       const targetDir = inc.resolvedDir;
-      const targetFilePath = joinRepoPath(targetDir, this.store.ownersFilename);
-
       const cycleStart = visiting.indexOf(targetDir);
       if (cycleStart !== -1) {
         const chain = [...visiting.slice(cycleStart), targetDir]
@@ -192,7 +240,9 @@ export class OwnersResolver {
         continue;
       }
 
-      if (!this.store.exists(targetFilePath)) {
+      const targetParsed = this.getParsedFile(targetDir);
+      if (!targetParsed) {
+        const targetFilePath = joinRepoPath(targetDir, this.store.ownersFilename);
         issues.push({
           file: inc.sourceFile,
           line: inc.line,
@@ -202,27 +252,9 @@ export class OwnersResolver {
         continue;
       }
 
-      const includedResult = this.resolveDirectInternal(targetDir, visiting);
-      for (const owner of includedResult.owners) {
-        if (!ownersByKey.has(owner.normalized)) {
-          ownersByKey.set(owner.normalized, owner);
-        }
-      }
-      for (const issue of includedResult.issues) {
-        if (
-          issue.code === 'CIRCULAR_INCLUDE' &&
-          issues.some(
-            (existing) =>
-              existing.code === issue.code &&
-              existing.file === issue.file &&
-              existing.line === issue.line &&
-              existing.message === issue.message,
-          )
-        ) {
-          continue;
-        }
-        issues.push(issue);
-      }
+      const includedResult = this.resolveDirectInternal(targetParsed, visiting);
+      mergeUniqueOwners(ownersByKey, includedResult.owners);
+      issues.push(...includedResult.issues);
     }
 
     visiting.pop();
@@ -230,26 +262,22 @@ export class OwnersResolver {
     return {
       parsed,
       owners: [...ownersByKey.values()],
-      issues,
+      issues: dedupeIssues(issues),
     };
   }
 
   /**
-   * Resolves effective ownership for any repo-relative file path by walking upward
-   * from its containing directory to the repo root, stopping at `set noparent`.
+   * Resolves effective ownership for a repo-relative file by walking upward to
+   * the repo root, stopping at `set noparent`.
    */
   resolveFileOwnership(filePath: string): { ownership: FileOwnership; issues: OwnersIssue[] } {
     const cleanFile = filePath.replaceAll('\\', '/').replace(/^\/+/, '');
-    const startDir = path.posix.dirname(cleanFile);
-    const ancestors = getAncestorDirs(startDir);
-
     const ownersByKey = new Map<string, OwnerEntry>();
     const governingOwnersFiles: string[] = [];
     const issues: OwnersIssue[] = [];
-    const seenIssues = new Set<string>();
     let nearestDirectOwners: readonly OwnerEntry[] = [];
 
-    for (const dir of ancestors) {
+    for (const dir of getAncestorDirs(path.posix.dirname(cleanFile))) {
       const resolved = this.resolveDirectOwners(dir);
       if (!resolved) {
         continue;
@@ -259,19 +287,8 @@ export class OwnersResolver {
         nearestDirectOwners = resolved.owners;
       }
       governingOwnersFiles.push(resolved.parsed.filePath);
-      for (const owner of resolved.owners) {
-        if (!ownersByKey.has(owner.normalized)) {
-          ownersByKey.set(owner.normalized, owner);
-        }
-      }
-
-      for (const issue of resolved.issues) {
-        const key = `${issue.file}:${issue.line}:${issue.code}:${issue.message}`;
-        if (!seenIssues.has(key)) {
-          seenIssues.add(key);
-          issues.push(issue);
-        }
-      }
+      mergeUniqueOwners(ownersByKey, resolved.owners);
+      issues.push(...resolved.issues);
 
       if (resolved.parsed.noParent) {
         break;
@@ -287,53 +304,34 @@ export class OwnersResolver {
         governingOwnersFiles,
         ...(nearestOwnersFile !== undefined ? { nearestOwnersFile } : {}),
       },
-      issues,
+      issues: dedupeIssues(issues),
     };
   }
 
-  /**
-   * Validates a specific list of repo-relative `OWNERS` file paths.
-   */
   validateOwnersFiles(ownersFilePaths: readonly string[]): RepositoryValidationResult {
     const files: ParsedOwnersFile[] = [];
     const issues: OwnersIssue[] = [];
-    const seenIssues = new Set<string>();
     const uniqueOwnersByKey = new Map<string, OwnerEntry>();
 
     for (const filePath of ownersFilePaths) {
       const cleanPath = filePath.replaceAll('\\', '/').replace(/^\/+/, '');
-      const dir = normalizeRepoDir(path.posix.dirname(cleanPath));
-      const resolved = this.resolveDirectOwners(dir);
+      const resolved = this.resolveDirectOwners(normalizeRepoDir(path.posix.dirname(cleanPath)));
       if (!resolved) {
         continue;
       }
 
       files.push(resolved.parsed);
-      for (const owner of resolved.parsed.owners) {
-        if (!uniqueOwnersByKey.has(owner.normalized)) {
-          uniqueOwnersByKey.set(owner.normalized, owner);
-        }
-      }
-
-      for (const issue of resolved.issues) {
-        const key = `${issue.file}:${issue.line}:${issue.code}:${issue.message}`;
-        if (!seenIssues.has(key)) {
-          seenIssues.add(key);
-          issues.push(issue);
-        }
-      }
+      mergeUniqueOwners(uniqueOwnersByKey, resolved.parsed.owners);
+      issues.push(...resolved.issues);
     }
 
     return {
       files,
-      issues,
+      issues: dedupeIssues(issues),
       uniqueOwners: [...uniqueOwnersByKey.values()],
     };
   }
 
-  /**
-   * Discovers and validates every `OWNERS` file in the repository.
-   */
   validateAll(): RepositoryValidationResult {
     return this.validateOwnersFiles(this.store.listOwnersFiles());
   }
@@ -344,7 +342,6 @@ export function getAncestorDirs(dir: string): string[] {
   if (normalized === '') {
     return [''];
   }
-
   const parts = normalized.split('/');
   const result: string[] = [];
   for (let i = parts.length; i > 0; i--) {

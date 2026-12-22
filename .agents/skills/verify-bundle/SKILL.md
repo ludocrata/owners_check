@@ -10,7 +10,7 @@ GitHub Actions execute `dist/*.cjs` directly from the repository without running
 ## Verification Procedure
 1. Rebuild all bundles:
    ```bash
-   npm run bundle
+   pnpm run bundle
    ```
 2. Check bundle sizes:
    ```bash

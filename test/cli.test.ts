@@ -86,7 +86,7 @@ describe('pre-commit CLI argument parsing and execution', () => {
     assert.match(out.join('\n'), /Usage: owners-check/);
 
     assert.equal(await runPreCommitCli(['--bad-flag'], io), 2);
-    assert.match(err.join('\n'), /Unknown option: --bad-flag/);
+    assert.match(err.join('\n'), /Unknown option '--bad-flag'/);
 
     const repoDir = makeTempDir('owners-cli-skip-');
     fs.writeFileSync(path.join(repoDir, 'README.md'), '# hello\n');

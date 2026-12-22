@@ -15,12 +15,12 @@ export interface MockComment {
 }
 
 export interface MockGitHubState {
-  defaultBranch: string;
-  treeStatus?: number;
-  treeFiles: Record<string, string>;
+  contentsByRef: Record<string, Record<string, string>>;
+  contentStatus?: number;
   prFiles: Record<number, string[]>;
   prReviews: Record<number, Array<{ user?: { login?: string } | null; state: string }>>;
   prAuthors: Record<number, string>;
+  prHeadShas: Record<number, string>;
   commitPrs: Record<string, number[]>;
   comments: Record<number, MockComment[]>;
   commentWriteStatus?: number;
@@ -90,12 +90,12 @@ export async function startMockGitHubServer(
   initial: Partial<MockGitHubState> = {},
 ): Promise<MockGitHubServer> {
   const state: MockGitHubState = {
-    defaultBranch: initial.defaultBranch ?? 'main',
-    ...(initial.treeStatus !== undefined ? { treeStatus: initial.treeStatus } : {}),
-    treeFiles: { ...(initial.treeFiles ?? {}) },
+    contentsByRef: { ...(initial.contentsByRef ?? {}) },
+    ...(initial.contentStatus !== undefined ? { contentStatus: initial.contentStatus } : {}),
     prFiles: { ...(initial.prFiles ?? {}) },
     prReviews: { ...(initial.prReviews ?? {}) },
     prAuthors: { ...(initial.prAuthors ?? {}) },
+    prHeadShas: { ...(initial.prHeadShas ?? {}) },
     commitPrs: { ...(initial.commitPrs ?? {}) },
     comments: { ...(initial.comments ?? {}) },
     ...(initial.commentWriteStatus !== undefined
@@ -140,40 +140,24 @@ export async function startMockGitHubServer(
     const pathname = url.pathname;
     const pageSize = state.pageSize ?? 100;
 
-    // GET /repos/:owner/:repo
-    if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+$/.test(pathname)) {
-      sendJson(res, 200, { default_branch: state.defaultBranch });
-      return;
-    }
-
-    // GET /repos/:owner/:repo/git/trees/:ref
-    if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/git\/trees\/[^/]+$/.test(pathname)) {
-      if (state.treeStatus && state.treeStatus !== 200) {
-        sendJson(res, state.treeStatus, { message: 'Tree unavailable' });
+    // GET /repos/:owner/:repo/contents/:path?ref=:ref
+    const contentMatch = /^\/repos\/[^/]+\/[^/]+\/contents\/(.+)$/.exec(pathname);
+    if (method === 'GET' && contentMatch?.[1]) {
+      if (state.contentStatus && state.contentStatus !== 200) {
+        sendJson(res, state.contentStatus, { message: `HTTP ${state.contentStatus}` });
         return;
       }
-      const tree = Object.keys(state.treeFiles).map((filePath, idx) => ({
-        path: filePath,
-        type: 'blob',
-        sha: `blob-${idx}`,
-      }));
-      sendJson(res, 200, { tree, truncated: false });
-      return;
-    }
-
-    // GET /repos/:owner/:repo/git/blobs/:sha
-    const blobMatch = /^\/repos\/[^/]+\/[^/]+\/git\/blobs\/blob-(\d+)$/.exec(pathname);
-    if (method === 'GET' && blobMatch?.[1]) {
-      const idx = Number.parseInt(blobMatch[1], 10);
-      const keys = Object.keys(state.treeFiles);
-      const filePath = keys[idx];
-      if (!filePath) {
-        sendJson(res, 404, { message: 'Blob not found' });
+      const filePath = decodeURIComponent(contentMatch[1]);
+      const ref = url.searchParams.get('ref') ?? 'main';
+      const content = state.contentsByRef[ref]?.[filePath];
+      if (content === undefined) {
+        sendJson(res, 404, { message: 'Not Found' });
         return;
       }
       sendJson(res, 200, {
+        type: 'file',
         encoding: 'base64',
-        content: encodeBase64WithNewlines(state.treeFiles[filePath] ?? ''),
+        content: encodeBase64WithNewlines(content),
       });
       return;
     }
@@ -203,9 +187,11 @@ export async function startMockGitHubServer(
     if (method === 'GET' && prGetMatch?.[1]) {
       const prNum = Number.parseInt(prGetMatch[1], 10);
       const author = state.prAuthors[prNum];
+      const headSha = state.prHeadShas[prNum];
       sendJson(res, 200, {
         number: prNum,
         user: author ? { login: author } : null,
+        head: headSha ? { sha: headSha } : undefined,
       });
       return;
     }

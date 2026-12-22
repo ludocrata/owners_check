@@ -15,7 +15,7 @@ Follow these steps in order whenever cutting a new release of `ludocrata/owners_
 ## 2. Full Verification & Bundling
 Run the complete verification pipeline:
 ```bash
-npm run check
+pnpm run check
 ```
 Verify:
 - `tsc --noEmit` reports zero errors.

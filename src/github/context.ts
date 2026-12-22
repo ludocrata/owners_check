@@ -2,9 +2,8 @@ import fs from 'node:fs';
 
 export interface PullRequestPayload {
   readonly number: number;
-  readonly user?: {
-    readonly login?: string;
-  };
+  readonly user?: { readonly login?: string };
+  readonly head?: { readonly sha?: string };
 }
 
 export interface MergeGroupPayload {
@@ -14,14 +13,10 @@ export interface MergeGroupPayload {
   readonly base_ref?: string;
 }
 
-export interface RepositoryPayload {
-  readonly default_branch?: string;
-}
-
 export interface GitHubEventPayload {
   readonly pull_request?: PullRequestPayload;
   readonly merge_group?: MergeGroupPayload;
-  readonly repository?: RepositoryPayload;
+  readonly repository?: { readonly default_branch?: string };
 }
 
 export interface ActionContext {
@@ -35,49 +30,30 @@ export interface ActionContext {
 }
 
 export function parseRepositorySlug(slug: string): { owner: string; repo: string } {
-  const trimmed = slug.trim();
-  const slashIndex = trimmed.indexOf('/');
-  if (
-    slashIndex <= 0 ||
-    slashIndex === trimmed.length - 1 ||
-    trimmed.includes('/', slashIndex + 1)
-  ) {
+  const parts = slug.trim().split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new Error(`Invalid repository slug "${slug}". Expected "owner/repo".`);
   }
-  return {
-    owner: trimmed.slice(0, slashIndex),
-    repo: trimmed.slice(slashIndex + 1),
-  };
+  return { owner: parts[0], repo: parts[1] };
 }
 
 export function loadActionContext(env: NodeJS.ProcessEnv = process.env): ActionContext {
-  const repository = env.GITHUB_REPOSITORY;
-  if (!repository) {
+  if (!env.GITHUB_REPOSITORY) {
     throw new Error('GITHUB_REPOSITORY environment variable is not set.');
   }
 
-  const { owner, repo } = parseRepositorySlug(repository);
-  const eventName = env.GITHUB_EVENT_NAME ?? '';
-  const ref = env.GITHUB_REF ?? '';
-  const sha = env.GITHUB_SHA ?? '';
-  const apiUrl = env.GITHUB_API_URL ?? 'https://api.github.com';
-
-  let payload: GitHubEventPayload = {};
-  const eventPath = env.GITHUB_EVENT_PATH;
-  if (eventPath && fs.existsSync(eventPath)) {
-    const raw = fs.readFileSync(eventPath, 'utf8');
-    if (raw.trim() !== '') {
-      payload = JSON.parse(raw) as GitHubEventPayload;
-    }
-  }
+  const { owner, repo } = parseRepositorySlug(env.GITHUB_REPOSITORY);
+  const payload: GitHubEventPayload = env.GITHUB_EVENT_PATH
+    ? (JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) as GitHubEventPayload)
+    : {};
 
   return {
     owner,
     repo,
-    eventName,
-    ref,
-    sha,
-    apiUrl,
+    eventName: env.GITHUB_EVENT_NAME ?? '',
+    ref: env.GITHUB_REF ?? '',
+    sha: env.GITHUB_SHA ?? '',
+    apiUrl: env.GITHUB_API_URL ?? 'https://api.github.com',
     payload,
   };
 }
@@ -85,14 +61,10 @@ export function loadActionContext(env: NodeJS.ProcessEnv = process.env): ActionC
 const MERGE_QUEUE_PR_RE = /\/pr-(\d+)-/;
 
 /**
- * Extracts a PR number from a GitHub Merge Queue ref such as
- * `refs/heads/gh-readonly-queue/main/pr-123-abcdef`.
+ * Extracts a PR number from a merge queue ref (`refs/heads/gh-readonly-queue/<branch>/pr-<num>-<sha>`).
  */
 export function extractPrNumberFromMergeGroupRef(ref: string): number | null {
   const match = MERGE_QUEUE_PR_RE.exec(ref);
-  if (!match?.[1]) {
-    return null;
-  }
-  const parsed = Number.parseInt(match[1], 10);
+  const parsed = match?.[1] ? Number.parseInt(match[1], 10) : 0;
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }

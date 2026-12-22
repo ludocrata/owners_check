@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { DiskOwnersStore, MemoryOwnersStore, OwnersResolver } from '../src/core/resolver.ts';
+import {
+  DiskOwnersStore,
+  MemoryOwnersStore,
+  OverlayOwnersStore,
+  OwnersResolver,
+} from '../src/core/resolver.ts';
 
 describe('resolver', () => {
   it('aggregates owners from parent directories by default', () => {
@@ -119,5 +124,28 @@ describe('resolver', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('OverlayOwnersStore applies additions, modifications, and deletions over a base store', () => {
+    const base = new MemoryOwnersStore({
+      OWNERS: '@root\n',
+      'old/OWNERS': '@old\n',
+    });
+    const overlay = new OverlayOwnersStore(
+      base,
+      new Map<string, string | null>([
+        ['old/OWNERS', null],
+        ['new/OWNERS', '@new\n'],
+        ['README.md', 'ignored'],
+      ]),
+    );
+
+    assert.equal(overlay.exists('OWNERS'), true);
+    assert.equal(overlay.exists('old/OWNERS'), false);
+    assert.equal(overlay.exists('new/OWNERS'), true);
+    assert.equal(overlay.read('OWNERS'), '@root\n');
+    assert.equal(overlay.read('new/OWNERS'), '@new\n');
+    assert.throws(() => overlay.read('old/OWNERS'), /deleted/);
+    assert.deepEqual(overlay.listOwnersFiles(), ['OWNERS', 'new/OWNERS']);
   });
 });

@@ -1,6 +1,4 @@
-import path from 'node:path';
 import { Octokit } from '@octokit/rest';
-import { MemoryOwnersStore, type OwnersStore } from '../core/resolver.ts';
 
 export interface AccessCheckResult {
   readonly ok: boolean;
@@ -10,11 +8,10 @@ export interface AccessCheckResult {
 
 export interface GitHubClient {
   readonly hasOrgToken: boolean;
-  getDefaultBranch(): Promise<string>;
-  loadOwnersStoreFromRef(ref: string, ownersFilename: string): Promise<OwnersStore>;
+  getFileContentAtRef(filePath: string, ref: string): Promise<string | null>;
   listPullRequestFiles(prNumber: number): Promise<string[]>;
   listPullRequestApprovers(prNumber: number): Promise<Set<string>>;
-  getPullRequestAuthor(prNumber: number): Promise<string | undefined>;
+  getPullRequestInfo(prNumber: number): Promise<{ author?: string; headSha?: string }>;
   listPrNumbersForCommit(sha: string): Promise<number[]>;
   upsertPrComment(
     prNumber: number,
@@ -37,23 +34,37 @@ export interface OctokitClientOptions {
 }
 
 const VALID_WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
+const DECISIVE_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 
 function getHttpStatus(error: unknown): number | undefined {
   if (typeof error === 'object' && error !== null && 'status' in error) {
-    const status = (error as { status?: unknown }).status;
-    return typeof status === 'number' ? status : undefined;
+    return typeof error.status === 'number' ? error.status : undefined;
   }
   return undefined;
 }
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function createOctokit(auth: string, baseUrl?: string): Octokit {
+  return new Octokit({ auth, ...(baseUrl ? { baseUrl } : {}) });
+}
+
+function failFromHttpError(
+  error: unknown,
+  messages: { notFound: string; forbidden?: string; fallback: string },
+): AccessCheckResult {
+  const status = getHttpStatus(error);
+  if (status === 404) {
+    return { ok: false, reason: messages.notFound };
+  }
+  if (status === 403 && messages.forbidden) {
+    return { ok: false, reason: messages.forbidden };
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  return { ok: false, reason: `${messages.fallback}: ${detail}` };
 }
 
 /**
- * Computes the set of logins whose latest decisive PR review is `APPROVED`.
- * `COMMENTED` reviews after an approval do not revoke approval; `DISMISSED` or
- * `CHANGES_REQUESTED` after an approval do revoke it.
+ * Computes logins whose latest decisive PR review is `APPROVED`.
+ * `COMMENTED` reviews after approval do not revoke it; `DISMISSED` and `CHANGES_REQUESTED` do.
  */
 export function computeActiveApprovers(
   reviews: ReadonlyArray<{
@@ -61,25 +72,18 @@ export function computeActiveApprovers(
     readonly state?: string;
   }>,
 ): Set<string> {
-  const latestStateByUser = new Map<string, string>();
+  const latestState = new Map<string, string>();
   for (const review of reviews) {
     const login = review.user?.login?.toLowerCase();
     const state = review.state?.toUpperCase();
-    if (!login || !state) {
-      continue;
-    }
-    if (state === 'APPROVED' || state === 'CHANGES_REQUESTED' || state === 'DISMISSED') {
-      latestStateByUser.set(login, state);
+    if (login && state && DECISIVE_REVIEW_STATES.has(state)) {
+      latestState.set(login, state);
     }
   }
 
-  const approvers = new Set<string>();
-  for (const [login, state] of latestStateByUser) {
-    if (state === 'APPROVED') {
-      approvers.add(login);
-    }
-  }
-  return approvers;
+  return new Set(
+    [...latestState.entries()].filter(([, state]) => state === 'APPROVED').map(([login]) => login),
+  );
 }
 
 export class OctokitGitHubClient implements GitHubClient {
@@ -93,80 +97,32 @@ export class OctokitGitHubClient implements GitHubClient {
   constructor(options: OctokitClientOptions) {
     this.owner = options.owner;
     this.repo = options.repo;
-    this.octokit = new Octokit({
-      auth: options.token,
-      ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-    });
+    this.octokit = createOctokit(options.token, options.baseUrl);
     const trimmedOrgToken = options.orgToken?.trim() ?? '';
     this.hasOrgToken = trimmedOrgToken.length > 0;
-    this.orgOctokit = this.hasOrgToken
-      ? new Octokit({
-          auth: trimmedOrgToken,
-          ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-        })
-      : null;
+    this.orgOctokit = this.hasOrgToken ? createOctokit(trimmedOrgToken, options.baseUrl) : null;
   }
 
-  async getDefaultBranch(): Promise<string> {
-    const { data } = await this.octokit.repos.get({
-      owner: this.owner,
-      repo: this.repo,
-    });
-    return data.default_branch;
-  }
-
-  async loadOwnersStoreFromRef(ref: string, ownersFilename: string): Promise<OwnersStore> {
-    let treeData: {
-      tree: Array<{ path?: string; type?: string; sha?: string }>;
-      truncated?: boolean;
-    };
+  async getFileContentAtRef(filePath: string, ref: string): Promise<string | null> {
     try {
-      const response = await this.octokit.git.getTree({
+      const { data } = await this.octokit.repos.getContent({
         owner: this.owner,
         repo: this.repo,
-        tree_sha: ref,
-        recursive: 'true',
+        path: filePath,
+        ref,
       });
-      treeData = response.data;
+      if (Array.isArray(data) || data.type !== 'file' || typeof data.content !== 'string') {
+        return null;
+      }
+      return Buffer.from(data.content, data.encoding === 'base64' ? 'base64' : 'utf8').toString(
+        'utf8',
+      );
     } catch (error) {
-      const status = getHttpStatus(error);
-      if (status === 404 || status === 409) {
-        return new MemoryOwnersStore({}, ownersFilename);
+      if (getHttpStatus(error) === 404) {
+        return null;
       }
       throw error;
     }
-
-    const ownerEntries = treeData.tree.filter((entry) => {
-      if (entry.type !== 'blob' || !entry.path || !entry.sha) {
-        return false;
-      }
-      if (entry.path.split('/').includes('node_modules')) {
-        return false;
-      }
-      return path.posix.basename(entry.path) === ownersFilename;
-    });
-
-    const files: Record<string, string> = {};
-    const batchSize = 10;
-    for (let i = 0; i < ownerEntries.length; i += batchSize) {
-      const batch = ownerEntries.slice(i, i + batchSize);
-      await Promise.all(
-        batch.map(async (entry) => {
-          if (!entry.path || !entry.sha) {
-            return;
-          }
-          const blob = await this.octokit.git.getBlob({
-            owner: this.owner,
-            repo: this.repo,
-            file_sha: entry.sha,
-          });
-          const encoding = blob.data.encoding === 'base64' ? 'base64' : 'utf8';
-          files[entry.path] = Buffer.from(blob.data.content, encoding).toString('utf8');
-        }),
-      );
-    }
-
-    return new MemoryOwnersStore(files, ownersFilename);
   }
 
   async listPullRequestFiles(prNumber: number): Promise<string[]> {
@@ -189,13 +145,16 @@ export class OctokitGitHubClient implements GitHubClient {
     return computeActiveApprovers(reviews);
   }
 
-  async getPullRequestAuthor(prNumber: number): Promise<string | undefined> {
+  async getPullRequestInfo(prNumber: number): Promise<{ author?: string; headSha?: string }> {
     const { data } = await this.octokit.pulls.get({
       owner: this.owner,
       repo: this.repo,
       pull_number: prNumber,
     });
-    return data.user?.login;
+    return {
+      ...(data.user?.login ? { author: data.user.login } : {}),
+      ...(data.head?.sha ? { headSha: data.head.sha } : {}),
+    };
   }
 
   async listPrNumbersForCommit(sha: string): Promise<number[]> {
@@ -248,7 +207,7 @@ export class OctokitGitHubClient implements GitHubClient {
       if (status === 403 || status === 404) {
         return {
           updated: false,
-          warning: `Unable to post/update PR comment (HTTP ${status}). This is expected for pull requests from public forks or workflows without "pull-requests: write".`,
+          warning: `Unable to post/update PR comment (HTTP ${status}). Expected on fork PRs or workflows without "pull-requests: write".`,
         };
       }
       throw error;
@@ -256,6 +215,7 @@ export class OctokitGitHubClient implements GitHubClient {
   }
 
   async checkUserRepoAccess(username: string): Promise<AccessCheckResult> {
+    const slug = `${this.owner}/${this.repo}`;
     try {
       const { data } = await this.octokit.repos.getCollaboratorPermissionLevel({
         owner: this.owner,
@@ -268,62 +228,39 @@ export class OctokitGitHubClient implements GitHubClient {
       }
       return {
         ok: false,
-        reason: `User "@${username}" has "${permission}" permission on ${this.owner}/${this.repo} (requires write, maintain, or admin access).`,
+        reason: `User "@${username}" has "${permission}" permission on ${slug} (requires write, maintain, or admin access).`,
       };
     } catch (error) {
-      const status = getHttpStatus(error);
-      if (status === 404) {
-        return {
-          ok: false,
-          reason: `User "@${username}" was not found or does not have access to ${this.owner}/${this.repo}.`,
-        };
-      }
-      if (status === 403) {
-        return {
-          ok: false,
-          reason: `Token lacks permission to inspect collaborator access for "@${username}" on ${this.owner}/${this.repo} (HTTP 403).`,
-        };
-      }
-      return {
-        ok: false,
-        reason: `Failed to verify access for "@${username}": ${getErrorMessage(error)}`,
-      };
+      return failFromHttpError(error, {
+        notFound: `User "@${username}" was not found or does not have access to ${slug}.`,
+        forbidden: `Token lacks permission to inspect collaborator access for "@${username}" on ${slug} (HTTP 403).`,
+        fallback: `Failed to verify access for "@${username}"`,
+      });
     }
   }
 
   async checkBotAccess(botLogin: string): Promise<AccessCheckResult> {
     try {
-      const { data } = await this.octokit.users.getByUsername({
-        username: botLogin,
-      });
-      if (data.type !== 'Bot') {
-        return {
-          ok: false,
-          reason: `Account "${botLogin}" is of type "${data.type}", expected "Bot".`,
-        };
-      }
-      return { ok: true };
+      const { data } = await this.octokit.users.getByUsername({ username: botLogin });
+      return data.type === 'Bot'
+        ? { ok: true }
+        : { ok: false, reason: `Account "${botLogin}" is of type "${data.type}", expected "Bot".` };
     } catch (error) {
-      const status = getHttpStatus(error);
-      if (status === 404) {
-        return {
-          ok: false,
-          reason: `Bot account "${botLogin}" does not exist on GitHub.`,
-        };
-      }
-      return {
-        ok: false,
-        reason: `Failed to verify bot "${botLogin}": ${getErrorMessage(error)}`,
-      };
+      return failFromHttpError(error, {
+        notFound: `Bot account "${botLogin}" does not exist on GitHub.`,
+        fallback: `Failed to verify bot "${botLogin}"`,
+      });
     }
   }
 
   async checkTeamRepoAccess(org: string, teamSlug: string): Promise<AccessCheckResult> {
+    const teamRef = `@${org}/${teamSlug}`;
+    const slug = `${this.owner}/${this.repo}`;
     if (!this.orgOctokit) {
       return {
         ok: false,
         missingOrgToken: true,
-        reason: `Cannot verify team "@${org}/${teamSlug}" with default GITHUB_TOKEN. Provide "org-token" with Organization Members (read) and Repository Administration (read) permissions.`,
+        reason: `Cannot verify team "${teamRef}" with default GITHUB_TOKEN. Provide "org-token" with Organization Members (read) and Repository Administration (read) permissions.`,
       };
     }
 
@@ -333,9 +270,7 @@ export class OctokitGitHubClient implements GitHubClient {
         team_slug: teamSlug,
         owner: this.owner,
         repo: this.repo,
-        headers: {
-          accept: 'application/vnd.github.v3.repository+json',
-        },
+        headers: { accept: 'application/vnd.github.v3.repository+json' },
       });
 
       const perms = (
@@ -344,28 +279,16 @@ export class OctokitGitHubClient implements GitHubClient {
       if (perms && !perms.push && !perms.admin && !perms.maintain) {
         return {
           ok: false,
-          reason: `Team "@${org}/${teamSlug}" does not have write/maintain/admin access to ${this.owner}/${this.repo}.`,
+          reason: `Team "${teamRef}" does not have write/maintain/admin access to ${slug}.`,
         };
       }
       return { ok: true };
     } catch (error) {
-      const status = getHttpStatus(error);
-      if (status === 404) {
-        return {
-          ok: false,
-          reason: `Team "@${org}/${teamSlug}" does not exist or has no access to ${this.owner}/${this.repo}.`,
-        };
-      }
-      if (status === 403) {
-        return {
-          ok: false,
-          reason: `Provided org-token lacks permission to check team "@${org}/${teamSlug}" on ${this.owner}/${this.repo} (HTTP 403).`,
-        };
-      }
-      return {
-        ok: false,
-        reason: `Failed to verify team "@${org}/${teamSlug}": ${getErrorMessage(error)}`,
-      };
+      return failFromHttpError(error, {
+        notFound: `Team "${teamRef}" does not exist or has no access to ${slug}.`,
+        forbidden: `Provided org-token lacks permission to check team "${teamRef}" on ${slug} (HTTP 403).`,
+        fallback: `Failed to verify team "${teamRef}"`,
+      });
     }
   }
 

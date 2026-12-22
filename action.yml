@@ -46,8 +46,12 @@ inputs:
     description: 'Filename to treat as an owners file.'
     required: false
     default: 'OWNERS'
-  owners-ref:
-    description: 'Git ref to load authoritative OWNERS files from for approval enforcement (defaults to the repository default branch).'
+  owners-path:
+    description: 'Path containing the sparse checkout of authoritative default-branch OWNERS files (relative to workspace).'
+    required: false
+    default: '.'
+  pr-owners-path:
+    description: 'Optional path containing a checkout of PR-head OWNERS files for API-free modified-OWNERS validation.'
     required: false
     default: ''
 
