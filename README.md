@@ -81,6 +81,8 @@ In your repository's **Branch Protection / Rulesets**, require the single **`own
 
 ## `OWNERS` File Format
 
+The `OWNERS` file language is inspired by Google's hierarchical `OWNERS` convention—popularized in open source by [Chromium](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/code_reviews.md), Android (AOSP), and Gerrit's [`code-owners` (`find-owners`) plugin](https://gerrit.googlesource.com/plugins/code-owners/+/HEAD/resources/Documentation/backend-find-owners.md)—which established upward directory inheritance, `set noparent`, and `include` directives. `owners_check` adopts a minimal, directory-scoped subset tailored for GitHub: using GitHub identities (`@user`, `@org/team`, `name[bot]`) instead of email addresses, and focusing on directory-level `set noparent` and `include` rules (without `per-file`, wildcard `*`, or cross-repository `file:` directives).
+
 Place an `OWNERS` file in any directory (including the repository root). Lines starting with `#` and blank lines are ignored.
 
 ```text
