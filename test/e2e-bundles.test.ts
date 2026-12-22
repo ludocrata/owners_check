@@ -277,8 +277,8 @@ describe('end-to-end bundled dist/*.cjs execution', () => {
     const passOutputs = parseGitHubOutput(outputFile);
     assert.equal(passOutputs.approved, 'true');
     assert.equal(activeServer.state.comments[3]?.length, 1);
-    assert.match(activeServer.state.comments[3]?.[0]?.body ?? '', /OWNERS Check Passed/);
-    assert.match(fs.readFileSync(summaryFile, 'utf8'), /OWNERS Check Passed/);
+    assert.match(activeServer.state.comments[3]?.[0]?.body ?? '', /OWNERS check passed/i);
+    assert.match(fs.readFileSync(summaryFile, 'utf8'), /OWNERS check passed/i);
   });
 
   it('rejects invalid inputs cleanly in dist/pr-check.cjs', async () => {

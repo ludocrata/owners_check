@@ -11,6 +11,7 @@ interface ApprovalRow {
   readonly requiredApprovals: number;
 }
 
+// Keep owners in backticks so PR comments stay notification-free (no @mentions).
 function formatOwnerList(owners: readonly OwnerEntry[]): string {
   return owners.map((o) => `\`${o.raw}\``).join(', ');
 }
@@ -102,7 +103,7 @@ export function formatFailureMarkdown(
   const lines: string[] = [COMMENT_MARKER];
 
   if (issues.length > 0) {
-    lines.push('### `OWNERS` errors', '');
+    lines.push('> [!CAUTION]', '> **`OWNERS` errors**', '');
     lines.push('| File | Line | Issue |');
     lines.push('| :--- | :--- | :--- |');
     for (const issue of issues) {
@@ -112,7 +113,7 @@ export function formatFailureMarkdown(
   }
 
   if (evaluation.uncoveredFiles.length > 0) {
-    lines.push('### Uncovered files', '');
+    lines.push('> [!WARNING]', '> **Uncovered files**', '');
     for (const file of evaluation.uncoveredFiles) {
       lines.push(`- \`${file}\``);
     }
@@ -122,12 +123,12 @@ export function formatFailureMarkdown(
   if (evaluation.mode === 'per-directory' && evaluation.unapprovedScopes.length > 0) {
     const scopes = evaluation.unapprovedScopes;
     const showApprovals = scopes.some((s) => s.requiredApprovals > 1);
-    lines.push('### Missing approvals', '');
+    lines.push('> [!WARNING]', '> **Missing approvals**', '');
     if (showApprovals) {
-      lines.push('| Scope | Approvals | Eligible Owners | Files |');
+      lines.push('| Scope | Approvals | Eligible Owners | Path |');
       lines.push('| :--- | :--- | :--- | :--- |');
     } else {
-      lines.push('| Scope | Eligible Owners | Files |');
+      lines.push('| Scope | Eligible Owners | Path |');
       lines.push('| :--- | :--- | :--- |');
     }
     for (let i = 0; i < scopes.length; i++) {
@@ -146,12 +147,12 @@ export function formatFailureMarkdown(
   } else if (evaluation.unapprovedFiles.length > 0) {
     const rows = reduceSimpleUnapprovedFiles(evaluation.unapprovedFiles);
     const showApprovals = rows.some((r) => r.requiredApprovals > 1);
-    lines.push('### Missing approvals', '');
+    lines.push('> [!WARNING]', '> **Missing approvals**', '');
     if (showApprovals) {
-      lines.push('| Eligible Owners | Approvals | Files |');
+      lines.push('| Eligible Owners | Approvals | Path |');
       lines.push('| :--- | :--- | :--- |');
     } else {
-      lines.push('| Eligible Owners | Files |');
+      lines.push('| Eligible Owners | Path |');
       lines.push('| :--- | :--- |');
     }
     for (let i = 0; i < rows.length; i++) {
@@ -175,8 +176,7 @@ export function formatFailureMarkdown(
 export function formatSuccessMarkdown(mode: string, checkedFileCount: number): string {
   return [
     COMMENT_MARKER,
-    '## OWNERS Check Passed',
-    '',
-    `All ${checkedFileCount} changed file(s) satisfy ownership requirements (mode: \`${mode}\`).`,
+    '> [!TIP]',
+    `> **OWNERS check passed** — all ${checkedFileCount} changed file(s) satisfied (mode: \`${mode}\`).`,
   ].join('\n');
 }

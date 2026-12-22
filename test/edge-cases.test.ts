@@ -200,15 +200,16 @@ describe('evaluator modes and markdown formatting', () => {
     ]);
     assert.match(failureMd, new RegExp(COMMENT_MARKER));
     assert.doesNotMatch(failureMd, /OWNERS Check Failed/);
-    assert.match(failureMd, /### `OWNERS` errors/);
-    assert.match(failureMd, /### Uncovered files/);
-    assert.match(failureMd, /### Missing approvals/);
+    assert.match(failureMd, /> \[!CAUTION\]\n> \*\*`OWNERS` errors\*\*/);
+    assert.match(failureMd, /> \[!WARNING\]\n> \*\*Uncovered files\*\*/);
+    assert.match(failureMd, /> \[!WARNING\]\n> \*\*Missing approvals\*\*/);
     // Only 1 approval needed -> Approvals column is omitted; multiple files collapse into <details>
     assert.doesNotMatch(failureMd, /\| Approvals \|/);
+    assert.match(failureMd, /\| Scope \| Eligible Owners \| Path \|/);
     assert.match(failureMd, /<details><summary>2 files<\/summary>/);
 
     const successMd = formatSuccessMarkdown('per-directory', 4);
-    assert.match(successMd, /OWNERS Check Passed/);
+    assert.match(successMd, /> \[!TIP\]\n> \*\*OWNERS check passed\*\*/);
     assert.match(successMd, /4 changed file/);
   });
 
