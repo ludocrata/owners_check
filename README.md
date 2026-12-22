@@ -254,6 +254,8 @@ repos:
 
 The hook is declared in `.pre-commit-hooks.yaml` using `language: node`, running the same bundled TypeScript logic as the GitHub Action so behavior stays identical locally and in CI. A standalone git hook / CLI invocation (`npx owners-check validate ...`) is also supported for teams not using Python's `pre-commit`.
 
+> **Note (Git SHA-256):** Because `ludocrata/owners_check` uses Git's SHA-256 object format, Python's `pre-commit` requires `git config --global init.defaultObjectFormat sha256` before cloning this hook (since `pre-commit` strips `GIT_*` environment variables). Note that setting `init.defaultObjectFormat=sha256` globally conflicts with SHA-1 hook repositories in the same `pre-commit` run.
+
 ---
 
 ## Permissions & Token Strategy
