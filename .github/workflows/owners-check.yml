@@ -16,8 +16,14 @@ jobs:
   owners-check:
     runs-on: ubuntu-slim
     steps:
-      - name: Checkout repository
+      - name: Sparse checkout OWNERS files and local action bundle
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            **/OWNERS
+            action.yml
+            dist/
+          sparse-checkout-cone-mode: false
 
       - name: Verify OWNERS approvals
         uses: ./

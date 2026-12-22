@@ -5,7 +5,7 @@ A lightweight, hierarchical replacement for GitHub's `CODEOWNERS` — **built es
 Instead of maintaining a single monolithic `CODEOWNERS` file at the repository root, place simple `OWNERS` files directly inside each service, package, or directory they govern. Unlike native `CODEOWNERS`—which automatically requests reviews and floods entire teams with notifications on every PR—`owners_check` stays silent while PRs are in progress and only verifies that an eligible owner has approved.
 
 > **Runtime:** Node.js 24 (`using: 'node24'`) · **SDKs:** `@actions/core` + `@octokit/rest` · **Zero runtime npm dependencies.**
-> **Recommended runner:** `ubuntu-slim` (GitHub's cheaper, lightweight 1-vCPU container runner — `owners_check` typically finishes in under 10 seconds).
+> **Recommended setup:** Run on `ubuntu-slim` (cheaper 1-vCPU container runner) with **sparse checkout** of `**/OWNERS` so large monorepos skip downloading source blobs and finish in seconds.
 
 ---
 
@@ -47,6 +47,11 @@ jobs:
     runs-on: ubuntu-slim # Cheaper, lightweight container runner
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Sparse checkout downloads only OWNERS files instead of the entire monorepo
+          sparse-checkout: |
+            **/OWNERS
+          sparse-checkout-cone-mode: false
 
       - uses: ludocrata/owners_check@v1
         with:
@@ -55,7 +60,7 @@ jobs:
           org-token: ${{ secrets.OWNERS_ORG_TOKEN }}
 ```
 
-*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone.)*
+*(Repositories using only individual `@users` and `name[bot]` entries can omit `org-token` and run with the default `GITHUB_TOKEN` alone. If you disable `validate-owners-on-change`, you can even skip `actions/checkout` completely since authoritative `OWNERS` files are fetched from the default branch via the GitHub API.)*
 
 ---
 
@@ -63,7 +68,7 @@ jobs:
 
 - **Best for monorepos:** Place an `OWNERS` file in any service or package directory; by default it covers all files in that directory and its subdirectories—no monolithic `CODEOWNERS` merge conflicts.
 - **No annoying `CODEOWNERS` notification spam:** Verifies approvals without auto-requesting reviews or pinging whole teams on every PR open/update.
-- **Cheap and fast on `ubuntu-slim`:** Single-file `esbuild` bundle on Node 24 runs cleanly on GitHub's lower-cost `ubuntu-slim` runner.
+- **Cheap and fast on `ubuntu-slim` + sparse checkout:** Single-file `esbuild` bundle on Node 24 runs cleanly on GitHub's lower-cost `ubuntu-slim` runner, and sparse-checking out only `**/OWNERS` avoids downloading large monorepo trees.
 - **Hierarchical aggregation:** Child directories inherit and aggregate owners from parent directories unless explicitly disabled.
 - **Cross-folder reuse (`include`):** Copy ownership rules from another directory using relative or repository-root paths, with automatic circular dependency detection.
 - **Users, teams, and bots:** Grant ownership to GitHub users (`@alice`), organization teams (`@org/team-slug`), and bots (`dependabot[bot]`).
@@ -140,8 +145,12 @@ jobs:
   owners:
     runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast PR checks
     steps:
-      - name: Checkout repository
+      - name: Sparse checkout OWNERS files only
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            **/OWNERS
+          sparse-checkout-cone-mode: false
 
       - name: Verify OWNERS approvals
         uses: ludocrata/owners_check@v1
@@ -197,7 +206,12 @@ jobs:
   validate-owners:
     runs-on: ubuntu-slim # Recommended: cheaper & lightweight for fast repository audits
     steps:
-      - uses: actions/checkout@v7
+      - name: Sparse checkout OWNERS files only
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            **/OWNERS
+          sparse-checkout-cone-mode: false
 
       - name: Audit all OWNERS files
         uses: ludocrata/owners_check/validate@v1
